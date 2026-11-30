@@ -26,7 +26,10 @@
       isIdentityAdj, quatFromMat3, quatContinuityFix
     } from './pose-adjust.js';
 
-    const wsUrl = `ws://${location.host}/ws`;
+    // HTTPS 页面必须用 wss://（secure context 下禁止明文 ws:// 混用），
+    // 否则浏览器会阻断连接、HUD 一直显示「ws 未连接」。
+    const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${wsProto}//${location.host}/ws`;
     let ws = null;
     let wsReady = false;
     let sent = 0;
