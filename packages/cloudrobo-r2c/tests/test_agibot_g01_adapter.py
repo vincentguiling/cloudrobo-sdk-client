@@ -96,15 +96,11 @@ def test_config_image_rules_convert_rgb_to_bgr():
     image_rules = [
         rule
         for rule in rules
-        if str(rule.get("target_key") or rule.get("target", "")).startswith(
-            "images.color."
-        )
+        if str(rule.get("target_key") or rule.get("target", "")).startswith("images.color.")
     ]
     assert len(image_rules) == 3, image_rules
     for rule in image_rules:
-        names = [
-            t.get("name") if isinstance(t, dict) else t for t in rule["transforms"]
-        ]
+        names = [t.get("name") if isinstance(t, dict) else t for t in rule["transforms"]]
         assert names == ["rgb_to_bgr", "ndarray_to_jpeg"], names
 
 
@@ -800,8 +796,7 @@ def test_route_gripper_via_joint_states():
         }
     )
     assert any(
-        c[0] == "move_gripper" and c[1] == pytest.approx([0.25, 0.9])
-        for c in _last_robot().calls
+        c[0] == "move_gripper" and c[1] == pytest.approx([0.25, 0.9]) for c in _last_robot().calls
     )
 
 
@@ -1007,6 +1002,67 @@ def test_route_single_side_gripper_keeps_other_side():
     assert calls, "expected move_gripper for single-side command"
     # 用户域 0.25 → GDK 0.75；另一侧 GDK 原始 hold 值镜像对称
     assert calls[-1][1] == pytest.approx([0.25, 98.75])  # 用户值直传，另一侧 GDK 当前值
+
+
+def test_route_single_side_joints_rejected_on_robot_dds():
+    """单侧关节 + 默认 robot_dds：move_arm 无单臂接口 → 拒绝执行。
+
+    绝不把另一臂当前关节值补进 14 维指令（否则另一臂会被拉向读数位置）。
+    """
+    adapter = _connect()
+    adapter.send_action(
+        {
+            "joint_names": [f"left_arm_joint{i}" for i in range(1, 8)],
+            "arm_cmd_joint_pos": [0.5] * 7,
+        }
+    )
+    assert not any(c[0] == "move_arm" for c in _last_robot().calls)
+    assert _last_controller().joint_calls == []
+
+
+def test_route_single_side_joints_robot_controller_group():
+    """单侧关节 + robot_controller：只下发该侧关节组（另一臂不进指令）。"""
+    adapter = _connect({"joint_control_interface": "robot_controller"})
+    target_left = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+    adapter.send_action(
+        {
+            "joint_names": [f"left_arm_joint{i}" for i in range(1, 8)],
+            "arm_cmd_joint_pos": target_left,
+        }
+    )
+    assert not any(c[0] == "move_arm" for c in _last_robot().calls)
+    lifetime, joint_group = _last_controller().joint_calls[0]
+    assert lifetime == 1.0
+    assert joint_group == {"left_arm": pytest.approx(target_left)}
+
+    # 右侧单独下发同理
+    adapter = _connect({"joint_control_interface": "robot_controller"})
+    target_right = [0.8] * 7
+    adapter.send_action(
+        {
+            "joint_names": [f"right_arm_joint{i}" for i in range(1, 8)],
+            "arm_cmd_joint_pos": target_right,
+        }
+    )
+    _, joint_group = _last_controller().joint_calls[0]
+    assert joint_group == {"right_arm": pytest.approx(target_right)}
+
+
+def test_route_single_side_arm_field_rejected_on_robot_dds():
+    """left_arm_joint_pos 平铺单侧字段 + 默认 robot_dds：拒绝执行。"""
+    adapter = _connect()
+    calls_before = len(_last_robot().calls)
+    adapter.send_action({"left_arm_joint_pos": [0.4] * 7})
+    assert len(_last_robot().calls) == calls_before
+    assert _last_controller().joint_calls == []
+
+
+def test_route_single_side_arm_field_robot_controller_group():
+    """left_arm_joint_pos 平铺单侧字段 + robot_controller：只下发左臂组。"""
+    adapter = _connect({"joint_control_interface": "robot_controller"})
+    adapter.send_action({"left_arm_joint_pos": [0.4] * 7})
+    assert _last_controller().joint_calls == [(1.0, {"left_arm": pytest.approx([0.4] * 7)})]
+    assert not any(c[0] == "move_arm" for c in _last_robot().calls)
 
 
 def test_route_reject_unknown_names():

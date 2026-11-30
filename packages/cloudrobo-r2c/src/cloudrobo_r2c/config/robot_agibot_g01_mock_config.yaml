@@ -410,7 +410,8 @@ teleop_to_device:
       required: false
 
     # --- 关节空间（teleop.proto 预留；同构臂输入启用后逐维透传。
-    #     适配器按侧校验：只出现单侧关节名时另一侧保持不动） ---
+    #     适配器只下发出现的侧：robot_controller 接口按侧关节组单臂下发；
+    #     默认 robot_dds 无单臂接口时单侧拒绝执行、绝不补另一臂当前值 ---
     - target: "joint_names"
       source: "joint_states.names"
       use_assign_dotted: false
