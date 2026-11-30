@@ -61,6 +61,7 @@ mock 参数：`--amplitude 0.02`、`--rate 20`（发布频率）、`--port`；�
   # 启动日志显示 https://localhost:8000
   ```
 
+  HTTPS 页面下 HUD 会自动改用 wss:// 连接网关（HTTP 页面用 ws://）；若 HUD 显示「ws 未连接」，先确认证书已信任/继续访问且访问地址在证书 SAN 中（`cert --inspect`），并确认网关是以 `--ssl-cert/--ssl-key` 启动的。
   Quest 浏览器首次访问需信任/继续访问该证书（或在头显中安装 CA）。配置文件中
   对应 `gateway.ssl_cert` / `gateway.ssl_key`；也可用 openssl/mkcert 生成证书。
 
