@@ -25,13 +25,25 @@ import sys
 from pathlib import Path
 
 
+_UNUSABLE_IPS = {"0.0.0.0", "255.255.255.255"}
+
+
 def _san_names(ips: list[str], extra_dns: list[str]) -> list[str]:
     names = ["localhost", "127.0.0.1", "::1"] + extra_dns + ips
     out: list[str] = []
     for n in names:
         n = n.strip()
-        if n and n not in out:
-            out.append(n)
+        if not n or n in out:
+            continue
+        if n in _UNUSABLE_IPS:
+            print(
+                f"[cert] warning: {n} is a wildcard/listen address, not a reachable "
+                f"address — skipped. Use the headset-visible LAN IP (or --all-local-ips), "
+                "or use `adb reverse` + http://localhost instead.",
+                file=sys.stderr,
+            )
+            continue
+        out.append(n)
     return out
 
 
