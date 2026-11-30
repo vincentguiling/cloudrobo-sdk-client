@@ -45,16 +45,21 @@ mock 参数：`--amplitude 0.02`、`--rate 20`（发布频率）、`--port`；�
 - **推荐做法（免证书）**：`adb reverse tcp:8000 tcp:8000` 后，头显访问
   `http://localhost:8000`——localhost/127.0.0.1 被视为 secure context，普通
   HTTP 即可进入沉浸模式；
-- **通过局域网 IP 访问时必须 HTTPS**：网关支持 TLS 证书参数
+- **通过局域网 IP 访问时必须 HTTPS**：内置自签证书生成 + TLS 证书参数
 
   ```bash
+  # 1) 生成自签证书（SAN 含本机局域网 IP；把 192.168.x.x 换成本机 IP，可多次 --ip）
+  cloudrobo r2c teleop cert --ip 192.168.x.x
+  #    → 生成 server_cert.pem / server_key.pem 并打印启动命令
+
+  # 2) 启动 HTTPS 网关
   cloudrobo r2c teleop gateway --port 8000 \
       --ssl-cert server_cert.pem --ssl-key server_key.pem
   # 启动日志显示 https://localhost:8000
   ```
 
-  自签证书可用 openssl/mkcert 生成；Quest 浏览器首次访问需信任/继续访问该
-  证书（或在头显中安装 CA）。配置文件中对应 `gateway.ssl_cert` / `gateway.ssl_key`。
+  Quest 浏览器首次访问需信任/继续访问该证书（或在头显中安装 CA）。配置文件中
+  对应 `gateway.ssl_cert` / `gateway.ssl_key`；也可用 openssl/mkcert 生成证书。
 
 ## 接入新输入设备（同构臂、3D 鼠标等）
 

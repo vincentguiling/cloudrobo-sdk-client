@@ -140,6 +140,28 @@ def mock_cmd(config_path, bundle, mapping, rate, port, endpoints, amplitude) -> 
         pass
 
 
+@teleop.command("cert")
+@click.option("--ip", "ips", multiple=True,
+              help="LAN IP of this host for the certificate SAN (repeatable); default 127.0.0.1")
+@click.option("--dns", "dns_names", multiple=True, help="extra DNS names for the SAN")
+@click.option("--days", type=int, default=365)
+@click.option("--out-dir", default=".")
+def cert_cmd(ips, dns_names, days, out_dir) -> None:
+    """Generate a self-signed TLS certificate for HTTPS (WebXR secure context)."""
+    from .tools.make_cert import generate
+
+    cert_path, key_path = generate(
+        list(ips) or ["127.0.0.1"], dns=list(dns_names), days=days, out_dir=out_dir
+    )
+    print(f"[cert] self-signed certificate: {cert_path}")
+    print(f"[cert] private key: {key_path}")
+    print(
+        "[cert] start the gateway with:\n"
+        f"  cloudrobo r2c teleop gateway --port 8000 "
+        f"--ssl-cert {cert_path} --ssl-key {key_path}"
+    )
+
+
 @teleop.command("bench")
 @click.option("--seconds", type=float, default=20.0)
 @click.option("--label", default="")

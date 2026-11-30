@@ -91,7 +91,8 @@ cloudrobo r2c teleop cloud-cmd start --session <id>
 （`zenohd --listen tcp/0.0.0.0:7447`），bundle 连云模式需平台凭据包。
 **WebXR 要求 secure context**：推荐 `adb reverse` 后用 `http://localhost:8000`
 （localhost 视为安全上下文）；通过局域网 IP 访问需 HTTPS——
-`gateway --ssl-cert <pem> --ssl-key <pem>`。
+`cloudrobo r2c teleop cert --ip <本机局域网IP>` 生成自签证书后
+`gateway --ssl-cert server_cert.pem --ssl-key server_key.pem`。
 输入源/映射接入见 [遥操端接入指南](docs/design/r2c-teleop.md)。
 
 机器人端不变：`cloudrobo r2c client --robot-config ...`。
