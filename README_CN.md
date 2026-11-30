@@ -75,6 +75,38 @@ cloudrobo --help
 cloudrobo workspace list
 ```
 
+## 遥操（远程操作）
+
+遥操端随 `hw-cloudrobo-r2c[teleop]` extra 发布，通过 `cloudrobo r2c teleop`
+子命令组使用：
+
+```bash
+pip install "hw-cloudrobo-r2c[teleop]"
+
+# VR 设备（默认）：伺服 WebXR HUD 页面 + /ws；B/Y 控制会话
+cloudrobo r2c teleop gateway --port 8000
+
+# mock 设备（无头显）：按 state/current 末端位姿上下左右小幅偏移自动发动作
+cloudrobo r2c teleop mock
+
+# 连云（bundle 模式）：凭据包驱动云端控制会话
+cloudrobo r2c teleop gateway --bundle <cert-config.zip>
+
+# 诊断工具
+cloudrobo r2c teleop bench --seconds 20
+cloudrobo r2c teleop wsdriver --port 8000
+cloudrobo r2c teleop state-inspect --endpoint tcp/127.0.0.1:7447
+cloudrobo r2c teleop cloud-cmd start --session <id>
+```
+
+**环境要求**：Python >= 3.10（推荐 3.12）；Windows / Linux / macOS
+（eclipse-zenoh 原生绑定三平台均有发布）；本地模式需可达的 Zenoh Router
+（`zenohd --listen tcp/0.0.0.0:7447`），bundle 连云模式需平台凭据包。
+输入源/映射接入与操作流程见
+[遥操端接入指南](packages/cloudrobo-r2c/docs/design/r2c-teleop.md)。
+
+机器人端不变：`cloudrobo r2c client --robot-config ...`。
+
 ## 文档
 
 | 文档 | 说明 |

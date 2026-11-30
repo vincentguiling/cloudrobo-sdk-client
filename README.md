@@ -75,6 +75,39 @@ cloudrobo --help
 cloudrobo workspace list
 ```
 
+## Teleop (Remote Operation)
+
+The operator runtime ships with the `hw-cloudrobo-r2c[teleop]` extra and is
+exposed through the `cloudrobo r2c teleop` command group:
+
+```bash
+pip install "hw-cloudrobo-r2c[teleop]"
+
+# VR device (default): serves the WebXR HUD page + /ws; B/Y controls the session
+cloudrobo r2c teleop gateway --port 8000
+
+# Mock device (no headset): offsets the robot's state/current end-effector pose
+cloudrobo r2c teleop mock
+
+# Cloud-connected (bundle) mode: the credential bundle drives the cloud session
+cloudrobo r2c teleop gateway --bundle <cert-config.zip>
+
+# Diagnostics
+cloudrobo r2c teleop bench --seconds 20
+cloudrobo r2c teleop wsdriver --port 8000
+cloudrobo r2c teleop state-inspect --endpoint tcp/127.0.0.1:7447
+cloudrobo r2c teleop cloud-cmd start --session <id>
+```
+
+**Requirements**: Python >= 3.10 (3.12 recommended); Windows / Linux / macOS
+(eclipse-zenoh native bindings are published for all three); a reachable
+Zenoh router for local mode (`zenohd --listen tcp/0.0.0.0:7447`) or a platform
+credential bundle for cloud-connected (bundle) mode. See
+[the teleop operator guide](packages/cloudrobo-r2c/docs/design/r2c-teleop.md)
+for input sources, mappings and the operator workflow.
+
+Robot side is unchanged: `cloudrobo r2c client --robot-config ...`.
+
 ## Documentation
 
 | Document | Description |
