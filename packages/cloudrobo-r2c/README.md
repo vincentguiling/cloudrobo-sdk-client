@@ -89,6 +89,9 @@ cloudrobo r2c teleop cloud-cmd start --session <id>
 环境要求：Python >= 3.10（推荐 3.12）；Windows / Linux / macOS（eclipse-zenoh
 原生绑定三平台均有发布）；本地模式需可达 Zenoh Router
 （`zenohd --listen tcp/0.0.0.0:7447`），bundle 连云模式需平台凭据包。
+**WebXR 要求 secure context**：推荐 `adb reverse` 后用 `http://localhost:8000`
+（localhost 视为安全上下文）；通过局域网 IP 访问需 HTTPS——
+`gateway --ssl-cert <pem> --ssl-key <pem>`。
 输入源/映射接入见 [遥操端接入指南](docs/design/r2c-teleop.md)。
 
 机器人端不变：`cloudrobo r2c client --robot-config ...`。

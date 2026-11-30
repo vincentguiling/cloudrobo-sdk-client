@@ -80,11 +80,15 @@ def _run_gateway(cfg, *, cloud_mode: bool) -> None:
 @click.option("--port", type=int, default=None, help="HTTP/WS port (default 8000)")
 @click.option("--endpoints", default=None,
               help="comma-separated zenoh endpoints, e.g. tcp/127.0.0.1:7447")
+@click.option("--ssl-cert", default=None,
+              help="TLS certificate (PEM) for serving HTTPS — required for WebXR when "
+                   "the headset accesses the gateway by IP; localhost/adb-reverse works over plain HTTP")
+@click.option("--ssl-key", default=None, help="TLS private key (PEM) paired with --ssl-cert")
 @click.option("--auto-session/--no-auto-session", default=None,
               help="start the session automatically (default: on for mock)")
 def gateway_cmd(config_path, bundle, input_source, mapping, rate, port, endpoints,
-                auto_session) -> None:
-    """Run the operator gateway (HTTP + /ws + Zenoh publishers)."""
+                auto_session, ssl_cert, ssl_key) -> None:
+    """Run the operator gateway (HTTP/S + /ws + Zenoh publishers)."""
     try:
         if auto_session is None and input_source == "mock":
             auto_session = True
@@ -98,6 +102,10 @@ def gateway_cmd(config_path, bundle, input_source, mapping, rate, port, endpoint
             endpoints=endpoints,
             auto_session=auto_session,
         )
+        if ssl_cert:
+            cfg.http_ssl_cert = ssl_cert
+        if ssl_key:
+            cfg.http_ssl_key = ssl_key
         _run_gateway(cfg, cloud_mode=bool(bundle))
     except KeyboardInterrupt:
         pass

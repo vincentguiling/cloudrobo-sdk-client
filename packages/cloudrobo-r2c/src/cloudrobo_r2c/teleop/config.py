@@ -133,6 +133,11 @@ class TeleopConfig:
     state_current: StateCurrentConfig = field(default_factory=StateCurrentConfig)
     http_host: str = "0.0.0.0"
     http_port: int = 8000
+    # WebXR requires a secure context: serve HTTPS when a cert/key pair is
+    # given (IP-based access). For localhost/127.0.0.1 (adb reverse) plain
+    # HTTP is already a secure context, so these stay empty by default.
+    http_ssl_cert: str = ""
+    http_ssl_key: str = ""
 
     @property
     def actions_topic(self) -> str:
@@ -177,6 +182,8 @@ class TeleopConfig:
             state_current=StateCurrentConfig.from_mapping(d.get("state_current") or {}),
             http_host=str(gateway.get("http_host") or "0.0.0.0"),
             http_port=int(gateway.get("http_port") or 8000),
+            http_ssl_cert=str(gateway.get("ssl_cert") or ""),
+            http_ssl_key=str(gateway.get("ssl_key") or ""),
         )
 
     @classmethod

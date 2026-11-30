@@ -38,6 +38,24 @@ mock 参数：`--amplitude 0.02`、`--rate 20`（发布频率）、`--port`；�
 `teleop.input.params` 里可设 `side`（both/left/right）、`amplitude_m`、`rate_hz`、
 `interval_s`。
 
+## WebXR 的 HTTPS 要求（secure context）
+
+浏览器要求 WebXR 运行在 secure context 下：
+
+- **推荐做法（免证书）**：`adb reverse tcp:8000 tcp:8000` 后，头显访问
+  `http://localhost:8000`——localhost/127.0.0.1 被视为 secure context，普通
+  HTTP 即可进入沉浸模式；
+- **通过局域网 IP 访问时必须 HTTPS**：网关支持 TLS 证书参数
+
+  ```bash
+  cloudrobo r2c teleop gateway --port 8000 \
+      --ssl-cert server_cert.pem --ssl-key server_key.pem
+  # 启动日志显示 https://localhost:8000
+  ```
+
+  自签证书可用 openssl/mkcert 生成；Quest 浏览器首次访问需信任/继续访问该
+  证书（或在头显中安装 CA）。配置文件中对应 `gateway.ssl_cert` / `gateway.ssl_key`。
+
 ## 接入新输入设备（同构臂、3D 鼠标等）
 
 设备接入 = 实现一个 `InputSource` + 注册 entry point + 选择映射策略，**不改 r2c 代码**。

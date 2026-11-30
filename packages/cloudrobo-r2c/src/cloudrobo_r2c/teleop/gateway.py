@@ -415,10 +415,18 @@ async def run_gateway(cfg: TeleopConfig, *, cloud_mode: bool = False) -> None:
 
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, cfg.http_host, cfg.http_port)
+    ssl_ctx = None
+    scheme = "http"
+    if cfg.http_ssl_cert and cfg.http_ssl_key:
+        import ssl as _ssl
+
+        ssl_ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+        ssl_ctx.load_cert_chain(cfg.http_ssl_cert, cfg.http_ssl_key)
+        scheme = "https"
+    site = web.TCPSite(runner, cfg.http_host, cfg.http_port, ssl_context=ssl_ctx)
     await site.start()
     print(
-        f"[gateway] http://localhost:{cfg.http_port}  (static page + "
+        f"[gateway] {scheme}://localhost:{cfg.http_port}  (static page + "
         f"{getattr(gateway.source, 'ws_path', 'no')})",
         flush=True,
     )
