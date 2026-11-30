@@ -35,6 +35,33 @@ def _san_names(ips: list[str], extra_dns: list[str]) -> list[str]:
     return out
 
 
+def local_ipv4_addresses() -> list[str]:
+    """Best-effort collection of this host's non-loopback IPv4 addresses."""
+    import socket
+
+    ips: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip not in ips and not ip.startswith("127."):
+                ips.append(ip)
+    except OSError:
+        pass
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            # no packet is actually sent; this reveals the primary interface IP
+            sock.connect(("8.8.8.8", 53))
+            ip = sock.getsockname()[0]
+            if ip not in ips and not ip.startswith("127."):
+                ips.append(ip)
+        finally:
+            sock.close()
+    except OSError:
+        pass
+    return ips
+
+
 def generate(
     ips: list[str],
     *,
@@ -89,13 +116,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--ip", action="append", default=[],
                         help="LAN IP of the gateway host (repeatable); default 127.0.0.1")
+    parser.add_argument("--all-local-ips", action="store_true",
+                        help="also add every non-loopback IPv4 address of this host to the SAN")
     parser.add_argument("--dns", action="append", default=[],
                         help="extra DNS names for the SAN (repeatable)")
     parser.add_argument("--days", type=int, default=365)
     parser.add_argument("--out-dir", default=".")
     parser.add_argument("--common-name", default="teleop-gateway")
     args = parser.parse_args(argv)
-    ips = args.ip or ["127.0.0.1"]
+    ips = list(args.ip)
+    if args.all_local_ips:
+        ips.extend(local_ipv4_addresses())
+    ips = ips or ["127.0.0.1"]
     cert_path, key_path = generate(
         ips, dns=args.dns, days=args.days, out_dir=args.out_dir,
         common_name=args.common_name,

@@ -48,8 +48,8 @@ mock 参数：`--amplitude 0.02`、`--rate 20`（发布频率）、`--port`；�
 - **通过局域网 IP 访问时必须 HTTPS**：内置自签证书生成 + TLS 证书参数
 
   ```bash
-  # 1) 生成自签证书（SAN 含本机局域网 IP；把 192.168.x.x 换成本机 IP，可多次 --ip）
-  cloudrobo r2c teleop cert --ip 192.168.x.x
+  # 1) 生成自签证书（SAN 含本机局域网 IP；可多次 --ip，或用 --all-local-ips 自动收集本机全部非回环 IP）
+  cloudrobo r2c teleop cert --all-local-ips
   #    → 生成 server_cert.pem / server_key.pem 并打印启动命令
 
   # 2) 启动 HTTPS 网关

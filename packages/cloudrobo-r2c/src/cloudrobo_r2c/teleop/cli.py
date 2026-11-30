@@ -143,15 +143,20 @@ def mock_cmd(config_path, bundle, mapping, rate, port, endpoints, amplitude) -> 
 @teleop.command("cert")
 @click.option("--ip", "ips", multiple=True,
               help="LAN IP of this host for the certificate SAN (repeatable); default 127.0.0.1")
+@click.option("--all-local-ips", is_flag=True,
+              help="also add every non-loopback IPv4 address of this host to the SAN")
 @click.option("--dns", "dns_names", multiple=True, help="extra DNS names for the SAN")
 @click.option("--days", type=int, default=365)
 @click.option("--out-dir", default=".")
-def cert_cmd(ips, dns_names, days, out_dir) -> None:
+def cert_cmd(ips, all_local_ips, dns_names, days, out_dir) -> None:
     """Generate a self-signed TLS certificate for HTTPS (WebXR secure context)."""
-    from .tools.make_cert import generate
+    from .tools.make_cert import generate, local_ipv4_addresses
 
+    ip_list = list(ips)
+    if all_local_ips:
+        ip_list.extend(local_ipv4_addresses())
     cert_path, key_path = generate(
-        list(ips) or ["127.0.0.1"], dns=list(dns_names), days=days, out_dir=out_dir
+        ip_list or ["127.0.0.1"], dns=list(dns_names), days=days, out_dir=out_dir
     )
     print(f"[cert] self-signed certificate: {cert_path}")
     print(f"[cert] private key: {key_path}")
