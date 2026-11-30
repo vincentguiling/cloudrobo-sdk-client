@@ -148,10 +148,15 @@ def mock_cmd(config_path, bundle, mapping, rate, port, endpoints, amplitude) -> 
 @click.option("--dns", "dns_names", multiple=True, help="extra DNS names for the SAN")
 @click.option("--days", type=int, default=365)
 @click.option("--out-dir", default=".")
-def cert_cmd(ips, all_local_ips, dns_names, days, out_dir) -> None:
+@click.option("--inspect", "inspect_path", default=None, metavar="CERT",
+              help="print SAN/validity of an existing certificate and exit (troubleshooting)")
+def cert_cmd(ips, all_local_ips, dns_names, days, out_dir, inspect_path) -> None:
     """Generate a self-signed TLS certificate for HTTPS (WebXR secure context)."""
-    from .tools.make_cert import generate, local_ipv4_addresses
+    from .tools.make_cert import generate, inspect_cert, local_ipv4_addresses
 
+    if inspect_path:
+        inspect_cert(inspect_path)
+        return
     ip_list = list(ips)
     if all_local_ips:
         ip_list.extend(local_ipv4_addresses())
