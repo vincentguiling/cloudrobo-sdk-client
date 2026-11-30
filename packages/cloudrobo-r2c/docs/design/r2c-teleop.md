@@ -50,6 +50,9 @@ mock 参数：`--amplitude 0.02`、`--rate 20`（发布频率）、`--port`；�
   ```bash
   # 1) 生成自签证书（SAN 含本机局域网 IP；可多次 --ip，或用 --all-local-ips 自动收集本机全部非回环 IP）
   cloudrobo r2c teleop cert --all-local-ips
+  #    SAN 不含任何可达 IP 时会自动补全本机地址；可用 --inspect 查看已生成证书的 SAN
+  #    （排查"无画面/证书错误"：头显访问的 IP 必须出现在 SAN 列表里）
+  cloudrobo r2c teleop cert --inspect server_cert.pem
   #    → 生成 server_cert.pem / server_key.pem 并打印启动命令
 
   # 2) 启动 HTTPS 网关
