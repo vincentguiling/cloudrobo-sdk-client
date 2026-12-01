@@ -83,12 +83,16 @@ def clamp_reach(anchor: Sequence[float], p: Sequence[float], limit: float) -> li
 
 
 def ema(prev: Pose, new: Pose, alpha: float) -> Pose:
+    """EMA on position + shortest-arc blend on rotation (C# PoseMath.Ema port)."""
     if alpha >= 1.0:
         return new
-    return Pose(
-        [prev.p[i] + (new.p[i] - prev.p[i]) * alpha for i in range(3)],
-        qnorm([prev.q[i] + (new.q[i] - prev.q[i]) * alpha for i in range(4)]),
-    )
+    if alpha <= 0.0:
+        return prev
+    pos = [prev.p[i] + (new.p[i] - prev.p[i]) * alpha for i in range(3)]
+    dot = sum(prev.q[i] * new.q[i] for i in range(4))
+    target = [-new.q[i] for i in range(4)] if dot < 0 else list(new.q)
+    rot = qnorm([prev.q[i] + (target[i] - prev.q[i]) * alpha for i in range(4)])
+    return Pose(pos, rot)
 
 
 def euler_to_quaternion(rx: float, ry: float, rz: float, order: str = "xyz") -> list[float]:

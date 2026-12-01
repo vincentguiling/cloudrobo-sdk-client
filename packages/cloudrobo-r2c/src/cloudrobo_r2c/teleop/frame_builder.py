@@ -15,8 +15,8 @@ from typing import Mapping, Optional
 
 from .pose_math import Pose, pose7d
 
-# DType values (common.proto)
-_DTYPE_FLOAT64 = 2
+# DType values (common.proto); the C# gateway publishes BOOL and FLOAT32.
+_DTYPE_FLOAT32 = 1
 _DTYPE_BOOL = 6
 
 _COMMAND_FIELDS = {
@@ -114,8 +114,8 @@ def build_action_frame(
                 frame.extensions, f"{hand}.btn.thumbstick", bool(ext.get("thumbstick"))
             )
             thumb = ext.get("thumb") or [0.0, 0.0]
-            _put_float64(frame.extensions, f"{hand}.stick.x", float(thumb[0]))
-            _put_float64(frame.extensions, f"{hand}.stick.y", float(thumb[1]))
+            _put_float32(frame.extensions, f"{hand}.stick.x", float(thumb[0]))
+            _put_float32(frame.extensions, f"{hand}.stick.y", float(thumb[1]))
     return frame
 
 
@@ -125,10 +125,10 @@ def _put_bool(exts: Mapping[str, object], key: str, value: bool) -> None:
     v.data = bytes([1 if value else 0])
 
 
-def _put_float64(exts: Mapping[str, object], key: str, value: float) -> None:
+def _put_float32(exts: Mapping[str, object], key: str, value: float) -> None:
     v = exts[key]
-    v.dtype = _DTYPE_FLOAT64
-    v.data = struct.pack("<d", value)
+    v.dtype = _DTYPE_FLOAT32
+    v.data = struct.pack("<f", value)
 
 
 def serialize(frame: object) -> bytes:

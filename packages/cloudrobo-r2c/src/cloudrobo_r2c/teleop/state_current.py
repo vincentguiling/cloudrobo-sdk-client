@@ -47,6 +47,9 @@ class StateCurrentReceiver:
         self.cfg = cfg
         self._lock = threading.Lock()
         self._snapshot = PoseSnapshot()
+        # accumulated per-arm poses: a sample lacking one arm keeps its last
+        # valid pose (C# parity), freshness is judged on the whole sample
+        self._poses: dict[str, Pose] = {}
         self._sub: Any = None
 
     def start(self) -> None:
@@ -100,8 +103,9 @@ class StateCurrentReceiver:
             return
         now_m = time.monotonic()
         with self._lock:
+            self._poses.update(poses)
             self._snapshot = PoseSnapshot(
-                poses=poses,
+                poses=dict(self._poses),
                 last_sample_monotonic=now_m,
                 last_sample_wall_ms=time.time() * 1000.0,
             )
@@ -139,11 +143,13 @@ class StateCurrentReceiver:
         need = 6 if self._use_euler() else 7
         if self.cfg.joint_pose_layout != "inline":
             # trailing: per-arm pose blocks in marker order, after joint values
+            # (C# parity: per = max(values_per_arm, need))
+            per = max(self.cfg.values_per_arm, need)
             joint_count = len(names) - len(markers)
             for k, marker_idx in enumerate(markers):
                 if not self._name_matches(names[marker_idx], match):
                     continue
-                start = joint_count + k * self.cfg.values_per_arm
+                start = joint_count + k * per
                 if start + need > len(position):
                     return None
                 return self._pose_from_values(position[start:start + need])
@@ -158,16 +164,29 @@ class StateCurrentReceiver:
         return None
 
     def _pose_from_values(self, data: list[float]) -> Optional[Pose]:
+        """C# parity: reject non-finite positions and degenerate quaternions."""
+        import math
+
         if self._use_euler():
             if len(data) < 6:
                 return None
-            return Pose(
-                [data[0], data[1], data[2]],
-                euler_to_quaternion(data[3], data[4], data[5], self.cfg.euler_order),
-            )
+            p = [float(data[0]), float(data[1]), float(data[2])]
+            if not all(math.isfinite(v) for v in p):
+                return None
+            q = euler_to_quaternion(data[3], data[4], data[5], self.cfg.euler_order)
+            if not all(math.isfinite(v) for v in q):
+                return None
+            return Pose(p, q)
         if len(data) < 7:
             return None
-        return Pose([data[0], data[1], data[2]], [data[3], data[4], data[5], data[6]])
+        p = [float(data[0]), float(data[1]), float(data[2])]
+        q = [float(data[3]), float(data[4]), float(data[5]), float(data[6])]
+        if not all(math.isfinite(v) for v in p + q):
+            return None
+        n = math.sqrt(sum(v * v for v in q))
+        if n < 1e-6:
+            return None
+        return Pose(p, q)
 
     # ── helpers ──────────────────────────────────────────────────────────────
     def _use_euler(self) -> bool:
@@ -178,8 +197,8 @@ class StateCurrentReceiver:
         return any(low.endswith(s.lower()) for s in self.cfg.joint_name_suffixes)
 
     def _name_matches(self, name: str, match: str) -> bool:
+        # C# parity: exact match after trim+lower (configure effector_names for
+        # non-standard names such as "left_hand" — no suffix heuristics).
         n = (name or "").strip().lower()
         m = (match or "").strip().lower()
-        if not n or not m:
-            return False
-        return n == m or n.endswith("_" + m) or n.endswith("/" + m) or n.endswith("." + m)
+        return bool(n) and n == m

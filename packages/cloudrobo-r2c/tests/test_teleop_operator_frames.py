@@ -59,10 +59,11 @@ def test_action_frame_roundtrip_with_extensions():
     assert ext["left.btn.primary"].dtype == 6  # BOOL
     assert ext["left.btn.primary"].data == b"\x01"
     assert ext["right.btn.primary"].data == b"\x00"
-    # float64 little-endian payload
+    # FLOAT32 little-endian payload (C# gateway parity)
     import struct
 
-    assert struct.unpack("<d", ext["left.stick.x"].data)[0] == pytest.approx(0.1)
+    assert ext["left.stick.x"].dtype == 1
+    assert struct.unpack("<f", ext["left.stick.x"].data)[0] == pytest.approx(0.1)
 
 
 def test_action_frame_omits_hands_not_passed():

@@ -122,8 +122,8 @@ class TeleopConfig:
     device_id: str = "local"
     operator_id: str = "python-gateway"
     actions_rate_hz: float = 20.0
-    reach_limit_m: float = 0.5
-    smoothing_alpha: float = 1.0
+    reach_limit_m: float = 0.8
+    smoothing_alpha: float = 0.35
     grey_timeout_ms: float = 600.0
     input_source: str = "webxr"
     input_params: dict[str, Any] = field(default_factory=dict)
@@ -171,8 +171,8 @@ class TeleopConfig:
             device_id=str(teleop.get("device_id") or "local"),
             operator_id=str(teleop.get("operator_id") or "python-gateway"),
             actions_rate_hz=float(teleop.get("actions_rate_hz") or 20.0),
-            reach_limit_m=float(teleop.get("reach_limit_m") or 0.5),
-            smoothing_alpha=float(teleop.get("smoothing_alpha") if teleop.get("smoothing_alpha") is not None else 1.0),
+            reach_limit_m=float(teleop.get("reach_limit_m") or 0.8),
+            smoothing_alpha=float(teleop.get("smoothing_alpha") if teleop.get("smoothing_alpha") is not None else 0.35),
             grey_timeout_ms=float(teleop.get("grey_timeout_ms") or 600.0),
             input_source=str(inp.get("source") or "webxr"),
             input_params=dict(inp.get("params") or {}),

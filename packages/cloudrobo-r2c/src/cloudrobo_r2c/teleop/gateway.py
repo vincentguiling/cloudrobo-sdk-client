@@ -79,6 +79,8 @@ class TeleopGateway:
         self._latest_buttons = {"primary": False, "secondary": False}
         self._last_status = 0.0
         self._last_status_state = ""
+        self._running_entered_monotonic = 0.0
+        self._prev_state = IDLE
         self._publish_task: Optional[asyncio.Task] = None
         self._running = False
         self._warn_last: dict[str, float] = {}
@@ -196,6 +198,11 @@ class TeleopGateway:
                         )
                         self._sent_pose = {"left": None, "right": None}
 
+        # track RUNNING entry: C# requires a state/current sample newer than it
+        now_m = time.monotonic()
+        if self.session.state == RUNNING and self._prev_state != RUNNING:
+            self._running_entered_monotonic = now_m
+        self._prev_state = self.session.state
         self._maybe_reset_mapping()
         await self._maybe_push_status(now_ms)
 
@@ -227,10 +234,17 @@ class TeleopGateway:
             return
         now_m = time.monotonic()
         snap = self._state.snapshot()
+        # C# parity: no state/current data at all -> suppress the whole frame
+        # (downstream must not treat an empty frame as valid control).
+        if not snap.has_data:
+            self._warn("action frame suppressed: no state/current samples at all")
+            return
+        # C# parity: require a sample received AFTER entering RUNNING, and
+        # within the grey timeout.
         fresh = (
-            snap.has_data
-            and (now_m - snap.last_sample_monotonic) * 1000.0
+            (now_m - snap.last_sample_monotonic) * 1000.0
             <= self.cfg.grey_timeout_ms
+            and snap.last_sample_monotonic >= self._running_entered_monotonic
         )
         hands: dict[str, tuple[Pose, float]] = {}
         for hand in ("left", "right"):
