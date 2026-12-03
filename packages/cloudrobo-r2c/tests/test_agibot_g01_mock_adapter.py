@@ -257,6 +257,47 @@ def test_joint_position_control_updates_arm():
     assert list(adapter.get_observation()["joint_positions"]) == pytest.approx(left + right)
 
 
+def test_single_side_joint_action_moves_only_that_arm():
+    """robot_controller 接口：单侧关节只下发该侧关节组，另一臂保持不动。"""
+    adapter = _connect({"joint_control_interface": "robot_controller"})
+    target_left = [0.5] * 7
+    adapter.send_action(
+        {
+            "joint_names": [f"left_arm_joint{i}" for i in range(1, 8)],
+            "arm_cmd_joint_pos": target_left,
+        }
+    )
+    after = list(adapter.get_observation()["joint_positions"])
+    assert after[:7] == pytest.approx(target_left)
+    # 右臂不进指令（也不取当前值补齐），保持初始值
+    assert after[7:] == pytest.approx(DEFAULT_INITIAL_JOINTS[7:])
+
+
+def test_single_side_joint_action_rejected_on_robot_dds():
+    """默认 robot_dds 接口：单侧关节因 move_arm 无单臂接口而拒绝执行。
+
+    绝不把另一臂当前关节值补进 14 维指令（否则另一臂会被拉向读数位置）。
+    """
+    adapter = _connect()
+    before = list(adapter.get_observation()["joint_positions"])
+    adapter.send_action(
+        {
+            "joint_names": [f"left_arm_joint{i}" for i in range(1, 8)],
+            "arm_cmd_joint_pos": [0.5] * 7,
+        }
+    )
+    assert list(adapter.get_observation()["joint_positions"]) == pytest.approx(before)
+
+
+def test_single_side_arm_field_moves_only_that_arm():
+    """left_arm_joint_pos 平铺字段（robot_controller 接口）：只下发左臂。"""
+    adapter = _connect({"joint_control_interface": "robot_controller"})
+    adapter.send_action({"left_arm_joint_pos": [0.4] * 7})
+    after = list(adapter.get_observation()["joint_positions"])
+    assert after[:7] == pytest.approx([0.4] * 7)
+    assert after[7:] == pytest.approx(DEFAULT_INITIAL_JOINTS[7:])
+
+
 def test_gripper_action_accepts_normalized_and_raw():
     adapter = _connect()
     adapter.send_action(
@@ -364,7 +405,9 @@ def test_get_runtime_frame_contents():
     assert names == _arm_names()
     assert positions == pytest.approx(DEFAULT_INITIAL_JOINTS)
     assert frame["end_effector_states"]["names"] == ["left_gripper", "right_gripper"]
-    assert frame["end_effector_states"]["position"] == pytest.approx([1 - v for v in DEFAULT_INITIAL_GRIPPER])
+    assert frame["end_effector_states"]["position"] == pytest.approx(
+        [1 - v for v in DEFAULT_INITIAL_GRIPPER]
+    )
     assert frame["end_effector_poses"]["names"] == ["left", "right"]
     assert frame["end_effector_poses"]["pose"][0] == pytest.approx(DEFAULT_INITIAL_EE_POSES["left"])
     assert frame["location"] == "mock-site"
@@ -422,7 +465,9 @@ def test_mock_config_yaml_translates_observation_and_action(_mock_hardware_type_
     # 默认通道：joint_states 仅双臂 14 关节；夹爪/位姿走专用字段
     assert len(observation.joint_states.position) == ARM_DOF
     assert observation.joint_states.names[0] == "left_arm_joint1"
-    assert observation.end_effector_states.position == pytest.approx([1 - v for v in DEFAULT_INITIAL_GRIPPER])
+    assert observation.end_effector_states.position == pytest.approx(
+        [1 - v for v in DEFAULT_INITIAL_GRIPPER]
+    )
     assert list(observation.end_effector_poses.names) == ["left", "right"]
     assert observation.end_effector_poses.pose[0] == pytest.approx(DEFAULT_INITIAL_EE_POSES["left"])
     jpeg = observation.images.color.get("cam_high")
@@ -476,9 +521,7 @@ def test_config_image_transform_reverses_channels_end_to_end(_mock_hardware_type
     image_rules = [
         rule
         for rule in config["device_to_r2c"]["mappings"]
-        if str(rule.get("target_key") or rule.get("target", "")).startswith(
-            "images.color."
-        )
+        if str(rule.get("target_key") or rule.get("target", "")).startswith("images.color.")
     ]
     assert len(image_rules) == 3
     for rule in image_rules:
@@ -510,9 +553,7 @@ def test_mock_config_publishes_head_depth_image(_mock_hardware_type_known):
     depth_rules = [
         rule
         for rule in config["device_to_r2c"]["mappings"]
-        if str(rule.get("target_key") or rule.get("target", "")).startswith(
-            "images.depth."
-        )
+        if str(rule.get("target_key") or rule.get("target", "")).startswith("images.depth.")
     ]
     assert len(depth_rules) == 1
     assert depth_rules[0]["target_key"] == "images.depth.cam_high_depth"

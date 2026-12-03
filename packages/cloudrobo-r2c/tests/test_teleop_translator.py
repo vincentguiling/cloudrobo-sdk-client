@@ -273,7 +273,9 @@ def test_extensions_decoded_for_rules():
     translator = _translator(config)
     frame = TeleopFrame.from_dict({"timestamp": 1, "extensions": {"left.stick.x": 0.5}})
     assert translator.teleop_to_device(frame)["left_stick_x"] == pytest.approx(0.5)
-    assert _payload_to_mapping(frame, frame)["extensions"]["left"]["stick"]["x"] == pytest.approx(0.5)
+    assert _payload_to_mapping(frame, frame)["extensions"]["left"]["stick"]["x"] == pytest.approx(
+        0.5
+    )
 
 
 def test_invalid_teleop_mapping_rule_fails_startup_validation():
@@ -299,9 +301,7 @@ def test_config_schema_and_export_cover_teleop_section():
     assert isinstance(validated.teleop_to_device, TeleopToDeviceConfig)
 
     schema = RobotConfigSchema.from_dict(config)
-    assert any(
-        field.target_key == "left_pose_cmd_ee" for field in schema.teleop_action.fields
-    )
+    assert any(field.target_key == "left_pose_cmd_ee" for field in schema.teleop_action.fields)
     assert "teleop_action" in schema.to_dict()
     # 未配置遥操段 → 空列表（不是错误）
     assert RobotConfigSchema.from_dict({}).teleop_action.fields == []
@@ -408,8 +408,11 @@ def test_agibot_mock_end_to_end_single_side_keeps_other_side():
     assert list(obs["joint_positions"]) == pytest.approx(before_arm)
 
 
-def test_agibot_mock_single_side_joints_keep_other_arm():
-    """只下发左臂 7 关节：右臂保持当前关节值（不补零）。"""
+def test_agibot_mock_single_side_joints_rejected_on_robot_dds():
+    """只下发左臂 7 关节（默认 robot_dds 接口）：move_arm 无单臂接口 → 拒绝执行。
+
+    绝不把右臂当前关节值补进指令（否则右臂会被拉向读数位置而移动）。
+    """
     config = _load_yaml(MOCK_CONFIG_PATH)
     adapter = _mock_adapter(config)
 
@@ -422,6 +425,7 @@ def test_agibot_mock_single_side_joints_keep_other_arm():
         }
     )
     after = list(adapter.get_observation()["joint_positions"])
-    assert after[:7] == pytest.approx(target_left)
-    # 右臂保持原值（而不是被补零）
-    assert after[7:] == pytest.approx(before[7:])
+    # 双臂均不下发（左臂目标也不执行，因为 robot_dds 无法单臂下发）
+    assert after == pytest.approx(before)
+
+    # robot_controller 接口下同一单侧帧只动左臂（见 mock 适配器测试）

@@ -9,7 +9,8 @@
 互斥与完整性校验不通过时拒绝执行整条动作）：
 
 - names 为双臂关节名 ``left_arm_joint_1..7`` / ``right_arm_joint_1..7``（14 维须齐全，
-  按名回填）→ RobotDds关节控制 ``move_arm``
+  按名回填；单侧关节见下方单侧通道）→ RobotDds关节控制 ``move_arm`` /
+  RobotController ``set_joint_position_control``（按 ``joint_control_interface`` 单选）
 - names 为位姿分量 ``left_pose_x/y/z`` + ``left_pose_rx/ry/rz/rw``（四元数）或
   ``left_pose_roll/pitch/yaw``（欧拉角，ZYX，内部转换）→ RobotController末端绝对位姿
   ``set_end_effector_pose_control``（各侧分量须完整）；末端位姿在 ``joint_states``
@@ -69,13 +70,18 @@
   末端位姿（按长度识别：7 维 quat / 6 维 euler ZYX，euler 内部转 quat 下发；
   joint_states 位姿存在时优先用前者）
 - ``left_arm_joint_pos`` / ``right_arm_joint_pos`` — **单侧**关节目标（各 7 维；
-  缺失侧取设备当前关节值保持不动，绝不补零）
+  只下发出现的侧——``robot_controller`` 接口单臂关节组下发；
+  ``robot_dds`` 的 ``move_arm`` 无单臂接口，单侧拒绝执行、绝不补另一臂当前值）
 - ``left_gripper`` / ``right_gripper``           — **单侧**夹爪目标（标量；
   缺失侧取设备当前值保持不动）
 
-单侧通道用于遥操"只手握持"场景：操作端未握持的手不进消息，机器人侧另一侧
-保持当前值不动。``joint_states`` 的 names 路径同样支持单侧——每侧 7 关节
-齐全即可，另一侧保持不动；夹爪 names 支持只出现一侧。
+单侧通道用于遥操"只手握持"场景：操作端未握持的手不进消息，机器人侧
+**不向另一臂发送任何指令**（不能把另一臂当前位姿/关节值补进下发——
+那会让另一臂被拉向读数位置而移动）。位姿单侧经 ``control_group`` 裁剪、
+关节单侧经 ``robot_controller`` 关节组子集实现"只调用单臂的下发"；
+``joint_states`` 的 names 路径同样支持单侧——每侧 7 关节齐全即可；
+夹爪 names 支持只出现一侧（缺失侧取设备当前值保持不动，夹爪发当前值
+不会引起运动）。
 
 动作字段支持 ``ExtensionValue``（FLOAT32/FLOAT64，形状一维），云端可将头/腰/轮
 等扩展指令放进 ``Actions.extensions``，由适配器负责解码。
@@ -133,7 +139,7 @@ EXPECTED_DIMS: Dict[str, int] = {
     "wheel_cmd_speed": 2,
     "left_pose_cmd_ee": POSE_DOF,
     "right_pose_cmd_ee": POSE_DOF,
-    # 单侧通道（遥操单手握持等场景）：另一侧取设备当前值保持不动
+    # 单侧通道（遥操单手握持等场景）：只下发出现的侧，另一臂不进指令
     "left_arm_joint_pos": ARM_DOF // 2,
     "right_arm_joint_pos": ARM_DOF // 2,
 }
@@ -766,7 +772,9 @@ class AgiBotG01HardwareAdapter(IRobotHardwareAdapter):
         **互斥与完整性校验不通过时拒绝执行整条动作**：
 
         - ``left_arm_joint_N`` / ``right_arm_joint_N``（逐维关节，每侧须 7 维齐全；
-          只出现一侧时另一侧保持当前值）→ RobotDds ``move_arm``
+          只出现一侧时只下发该侧——``robot_dds`` 接口无单臂能力则拒绝执行，
+          绝不把另一臂当前值补进指令）→ RobotDds ``move_arm`` /
+          RobotController ``set_joint_position_control``
         - ``left_pose_x/y/z`` + ``left_pose_rx/ry/rz/rw``（四元数）或
           ``left_pose_roll/pitch/yaw``（欧拉角，ZYX）→ RobotController末端位姿
           ``set_end_effector_pose_control``；须各侧分量完整；与
@@ -946,7 +954,13 @@ class AgiBotG01HardwareAdapter(IRobotHardwareAdapter):
         client: AgiBotG01Client,
         sides: Mapping[str, List[float]],
     ) -> List[str]:
-        """单侧关节下发：缺失侧取设备当前关节值补齐（保持不动）。
+        """单侧关节下发：只下发出现的侧，另一臂不进指令。
+
+        - ``robot_controller`` 接口：``set_joint_position_control`` 关节组
+          支持任意子集 → 只含出现的侧（单臂下发）。
+        - ``robot_dds`` 接口：``move_arm`` 只有 14 维全量接口 → 双侧齐全才
+          下发；单侧**拒绝执行**——绝不把另一臂当前关节值补进指令
+          （另一臂会被拉向读数位置而移动）。
 
         每侧须 7 维齐全（不完整的一侧拒绝，不做补帧）。
         """
@@ -959,27 +973,30 @@ class AgiBotG01HardwareAdapter(IRobotHardwareAdapter):
                     len(values),
                 )
                 return []
-        hold = self._current_arm(client)
-        if hold is None:
-            logger.warning(
-                "[AgiBotG01] single-side arm joints %s without current state; skipped",
-                sorted(sides),
-            )
+        if self._joint_control_interface == "robot_controller":
+            self._ensure_motion_mode(client, self._dds_motion_mode)
+            joint_group = {
+                f"{side}_arm": [float(v) for v in values] for side, values in sorted(sides.items())
+            }
+            client.set_joint_position_control(self._control_lifetime_s, joint_group)
+            return [f"joint(single_side:{'+'.join(sorted(sides))})"]
+        if len(sides) < 2:
+            self._warn_single_side_rejected(sorted(sides))
             return []
-        arm = list(hold)
-        for side, values in sides.items():
-            offset = 0 if side == "left" else ARM_DOF // 2
-            arm[offset : offset + ARM_DOF // 2] = [float(v) for v in values]
+        arm = sides["left"] + sides["right"]
         self._ensure_motion_mode(client, self._dds_motion_mode)
         client.move_arm(arm)
         return [f"joint(single_side:{'+'.join(sorted(sides))})"]
 
-    def _current_arm(self, client: AgiBotG01Client) -> Optional[List[float]]:
-        """读取设备当前双臂关节值（14 维）；失败返回 None。"""
-        values = self._safe_state(client.arm_joint_states)
-        if values is None or values.shape[0] != ARM_DOF:
-            return None
-        return values.astype(float).tolist()
+    def _warn_single_side_rejected(self, sides: List[str]) -> None:
+        """单侧关节经 ``RobotDds.move_arm``（14 维全量接口）无法单臂下发时告警。"""
+        logger.warning(
+            "[AgiBotG01] single-side arm joints %s rejected: RobotDds.move_arm has no "
+            "single-arm interface and the other arm must not be driven toward its "
+            "current readings; configure joint_control_interface=robot_controller "
+            "for single-arm joint control",
+            sides,
+        )
 
     # ------------------------------------------------------------------
     # 第 7 / 8 章路由（《指南》8.1）
@@ -1074,8 +1091,8 @@ class AgiBotG01HardwareAdapter(IRobotHardwareAdapter):
           也不得再经 ``end_effector_poses`` 通道下发位姿）
         - 四元数（``rx/ry/rz/rw``）与欧拉角（``roll/pitch/yaw``）互斥，
           且左右侧表示须一致
-        - 关节按侧完整性校验：出现的每一侧须 7 维齐全（单侧允许，另一侧
-          保持不动）；组须 7 关节；位姿分量须完整——不全不硬执行
+        - 关节按侧完整性校验：出现的每一侧须 7 维齐全（单侧允许，执行层只下发
+          出现的侧）；组须 7 关节；位姿分量须完整——不全不硬执行
         - 夹爪允许单侧（缺失侧保持不动）
         - 未知 names 视为协议不一致，拒绝执行
         """
@@ -1128,8 +1145,8 @@ class AgiBotG01HardwareAdapter(IRobotHardwareAdapter):
             if len(reprs) > 1:
                 return "四元数与欧拉角互斥（左右侧表示不一致）"
 
-        # RobotDds关节：出现的每一侧须 7 维齐全（单侧允许——另一侧保持不动；
-        # 不完整的一侧不硬执行、不做补帧）
+        # RobotDds关节：出现的每一侧须 7 维齐全（单侧允许——执行层只下发出现的侧，
+        # 另一臂不进指令；不完整的一侧不硬执行、不做补帧）
         if has_joint:
             for side, offset in (("left", 0), ("right", ARM_DOF // 2)):
                 present = [i for i in parsed["joints"] if offset <= i < offset + ARM_DOF // 2]
@@ -1171,42 +1188,54 @@ class AgiBotG01HardwareAdapter(IRobotHardwareAdapter):
     ) -> List[str]:
         """关节控制（接口由 ``joint_control_interface`` 配置决定）。
 
-        - ``"robot_dds"``（默认）→ ``RobotDds.move_arm``
+        - ``"robot_dds"``（默认）→ ``RobotDds.move_arm``（14 维全量接口）
         - ``"robot_controller"`` → ``RobotController.set_joint_position_control``
+
+        单侧关节（遥操单手握持等）：``robot_controller`` 只下发该侧关节组
+        （另一臂不进指令）；``robot_dds`` 的 ``move_arm`` 只有 14 维全量
+        接口，单侧**拒绝执行**——绝不把另一臂当前关节值补进指令（否则
+        另一臂会被拉向读数位置而移动）。
         """
         self._ensure_motion_mode(client, self._dds_motion_mode)
-        arm = self._resolve_arm_values(client, joints_by_idx, position_values)
-        if arm is None:
-            return []
-        if self._joint_control_interface == "robot_controller":
-            joint_group = {"left_arm": arm[:7], "right_arm": arm[7:14]}
-            client.set_joint_position_control(self._control_lifetime_s, joint_group)
-            return ["joint_states_robot_controller"]
-        client.move_arm(arm)
-        return ["joint_states_arm"]
-
-    def _resolve_arm_values(
-        self,
-        client: AgiBotG01Client,
-        joints_by_idx: Dict[int, float],
-        position_values: Optional[List[float]],
-    ) -> Optional[List[float]]:
-        """从解析结果组装 14 维双臂关节值；无法组装返回 None。
-
-        单侧关节（遥操单手握持等）：缺失侧取设备当前关节值保持不动——
-        绝不补零，避免未下发的一侧被拉到零位。
-        """
-        if joints_by_idx:
-            arm = self._current_arm(client)
-            if arm is None:
-                logger.warning("[AgiBotG01] single-side arm joints without current state; skipped")
-                return None
-            for idx, value in joints_by_idx.items():
-                arm[idx] = value
-            return arm
+        sides = self._joint_sides(joints_by_idx)
+        if sides:
+            if self._joint_control_interface == "robot_controller":
+                joint_group = {f"{side}_arm": values for side, values in sorted(sides.items())}
+                client.set_joint_position_control(self._control_lifetime_s, joint_group)
+                return ["joint_states_robot_controller"]
+            if len(sides) < 2:
+                self._warn_single_side_rejected(sorted(sides))
+                return []
+            client.move_arm(sides["left"] + sides["right"])
+            return ["joint_states_arm"]
+        # 旧位置式兼容：无 names 时 position 须含 14 维双臂关节（校验已保证）
         if position_values is not None and len(position_values) >= ARM_DOF:
-            return position_values[:ARM_DOF]
-        return None
+            arm = position_values[:ARM_DOF]
+            if self._joint_control_interface == "robot_controller":
+                joint_group = {"left_arm": arm[:7], "right_arm": arm[7:14]}
+                client.set_joint_position_control(self._control_lifetime_s, joint_group)
+                return ["joint_states_robot_controller"]
+            client.move_arm(arm)
+            return ["joint_states_arm"]
+        return []
+
+    @staticmethod
+    def _joint_sides(joints_by_idx: Dict[int, float]) -> Dict[str, List[float]]:
+        """把按维索引的关节目标按侧组装（只含 7 维齐全的侧）。
+
+        ``_validate_action_entries`` 已保证出现的侧每侧 7 维齐全，这里按
+        侧归组供单臂/双臂路由（``{"left": [7 维], "right": [7 维]}``）。
+        """
+        sides: Dict[str, List[float]] = {}
+        for side, offset in (("left", 0), ("right", ARM_DOF // 2)):
+            values = [
+                joints_by_idx[index]
+                for index in range(offset, offset + ARM_DOF // 2)
+                if index in joints_by_idx
+            ]
+            if len(values) == ARM_DOF // 2:
+                sides[side] = values
+        return sides
 
     def _ensure_motion_mode(self, client: AgiBotG01Client, mode: int) -> None:
         """RobotDds/RobotController路由切换时同步运动控制模式（《指南》8.1，伺服/规划）。
