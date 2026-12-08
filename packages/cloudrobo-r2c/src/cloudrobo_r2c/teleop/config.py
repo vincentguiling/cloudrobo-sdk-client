@@ -138,6 +138,11 @@ class TeleopConfig:
     # HTTP is already a secure context, so these stay empty by default.
     http_ssl_cert: str = ""
     http_ssl_key: str = ""
+    # Keeps the temporary extraction directory of a zip bundle alive for the
+    # process lifetime (certificate paths live inside it).
+    bundle_ctx: Any = None
+    # The credential bundle's robot_id (connection identity), for diagnostics.
+    bundle_robot_id: str = ""
 
     @property
     def actions_topic(self) -> str:
@@ -212,10 +217,19 @@ def apply_bundle(cfg: TeleopConfig, bundle_path: str | Path) -> TeleopConfig:
     """
     from ..common.credential_bundle import CredentialBundleLoader
 
-    bundle, _ctx = CredentialBundleLoader.load(bundle_path)
-    robot_id = getattr(bundle.identity, "robot_id", "") or ""
-    if robot_id:
-        cfg.device_id = robot_id
+    bundle, ctx = CredentialBundleLoader.load(bundle_path)
+    # Keep the (possibly temporary) bundle extraction directory alive: the TLS
+    # certificate paths point inside it and must stay readable while the
+    # gateway runs.
+    cfg.bundle_ctx = ctx
+    account_id = getattr(bundle.identity, "account_id", "") or ""
+    if account_id:
+        # Cloud-mode topic prefix is the account id (same as the robot client).
+        cfg.project_id = account_id
+    # The bundle identity is the *connection* credential; the teleop target
+    # device (topic prefix) stays whatever the operator config specifies —
+    # one operator credential may drive a different robot device id.
+    cfg.bundle_robot_id = getattr(bundle.identity, "robot_id", "") or ""
     mode = getattr(bundle.zenoh, "mode", "") or ""
     if mode:
         cfg.zenoh.mode = mode
