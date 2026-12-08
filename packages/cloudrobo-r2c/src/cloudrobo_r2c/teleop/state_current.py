@@ -96,8 +96,8 @@ class StateCurrentReceiver:
             print(
                 "[state-current] state/current layout mismatch (incompatible robot build): "
                 f"{exc}. The robot side must publish CurrentState with the "
-                "orientation field numbering (orientation=3, location=4, "
-                "joint_states=5, end_effector_states=6, end_effector_poses=7).",
+                "merged location layout (location=3, joint_states=4, "
+                "end_effector_states=5, end_effector_poses=6).",
                 flush=True,
             )
             return
