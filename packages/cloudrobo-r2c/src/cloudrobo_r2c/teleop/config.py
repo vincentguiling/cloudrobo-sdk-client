@@ -143,6 +143,9 @@ class TeleopConfig:
     bundle_ctx: Any = None
     # The credential bundle's robot_id (connection identity), for diagnostics.
     bundle_robot_id: str = ""
+    # Where the gateway persists the operator's per-hand calibration
+    # matrices reported by the HUD (posR/rotR); default: cwd/operator_adjust.json
+    adjust_file: str = ""
 
     @property
     def actions_topic(self) -> str:
@@ -189,6 +192,7 @@ class TeleopConfig:
             http_port=int(gateway.get("http_port") or 8000),
             http_ssl_cert=str(gateway.get("ssl_cert") or ""),
             http_ssl_key=str(gateway.get("ssl_key") or ""),
+            adjust_file=str(teleop.get("adjust_file") or gateway.get("adjust_file") or ""),
         )
 
     @classmethod

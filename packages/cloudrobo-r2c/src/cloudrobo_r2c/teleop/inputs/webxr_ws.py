@@ -43,6 +43,8 @@ class WebXrWsSource:
         # Optional gateway hooks: called with the HUD websocket (dis)connects.
         self.on_connect: Optional[Callable[[], None]] = None
         self.on_disconnect: Optional[Callable[[], None]] = None
+        # HUD -> gateway calibration report: {"adjust": {"left": {...}, "right": {...}}}
+        self.on_adjust: Optional[Callable[[dict], None]] = None
 
     def capabilities(self) -> dict:
         return {
@@ -85,6 +87,18 @@ class WebXrWsSource:
                     marker = json.loads(msg.data)
                 except (TypeError, ValueError):
                     marker = None
+                if (
+                    isinstance(marker, dict)
+                    and "adjust" in marker
+                    and not marker.get("left")
+                    and not marker.get("right")
+                    and self.on_adjust is not None
+                ):
+                    try:
+                        self.on_adjust(marker.get("adjust") or {})
+                    except Exception:  # noqa: BLE001
+                        pass
+                    continue
                 if (
                     isinstance(marker, dict)
                     and "xr" in marker

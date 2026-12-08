@@ -18,6 +18,7 @@ Runtime pieces (all wired here, each unit-testable on its own):
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -86,6 +87,15 @@ class TeleopGateway:
         self._last_status_state = ""
         self._running_entered_monotonic = 0.0
         self._prev_state = IDLE
+        # begin() only when entering a session segment; clutch re-press
+        # must re-anchor on the last output (no jump to feedback)
+        self._need_begin = {"left": True, "right": True}
+        # operator calibration persisted on this host (reported by HUD)
+        self._adjust_file = (
+            Path(cfg.adjust_file) if cfg.adjust_file else Path.cwd() / "operator_adjust.json"
+        )
+        self._saved_adjust = self._load_saved_adjust()
+        self._adjust_seq = 1 if self._saved_adjust else 0
         self._publish_task: Optional[asyncio.Task] = None
         self._running = False
         self._warn_last: dict[str, float] = {}
@@ -118,6 +128,8 @@ class TeleopGateway:
             self.source.on_connect = self._on_input_connect
         if hasattr(self.source, "on_disconnect"):
             self.source.on_disconnect = self._on_input_disconnect
+        if hasattr(self.source, "on_adjust"):
+            self.source.on_adjust = self._on_adjust
         self.heartbeat.start()
         self._publish_task = asyncio.ensure_future(self._publish_loop())
         print(
@@ -217,6 +229,59 @@ class TeleopGateway:
         self._maybe_reset_mapping()
         await self._maybe_push_status(now_ms)
 
+    # ── operator calibration persistence ──────────────────────────────────
+    @staticmethod
+    def _valid_mat3(values: Any) -> bool:
+        return (
+            isinstance(values, (list, tuple))
+            and len(values) == 9
+            and all(isinstance(v, (int, float)) and v == v for v in values)
+        )
+
+    def _load_saved_adjust(self) -> dict:
+        try:
+            data = json.loads(self._adjust_file.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - missing/corrupt file -> no calibration
+            return {}
+        out: dict = {}
+        for side in ("left", "right"):
+            m = data.get(side) or {}
+            entry = {}
+            if self._valid_mat3(m.get("posR")):
+                entry["posR"] = [float(v) for v in m["posR"]]
+            if self._valid_mat3(m.get("rotR")):
+                entry["rotR"] = [float(v) for v in m["rotR"]]
+            if entry:
+                out[side] = entry
+        return out
+
+    def _on_adjust(self, adjust: Any) -> None:
+        """HUD reported its per-hand calibration matrices: persist them."""
+        if not isinstance(adjust, dict):
+            return
+        new: dict = {}
+        for side in ("left", "right"):
+            m = adjust.get(side) or {}
+            entry = {}
+            if self._valid_mat3(m.get("posR")):
+                entry["posR"] = [float(v) for v in m["posR"]]
+            if self._valid_mat3(m.get("rotR")):
+                entry["rotR"] = [float(v) for v in m["rotR"]]
+            if entry:
+                new[side] = entry
+        if not new or new == self._saved_adjust:
+            return  # unchanged (echo of our own status) -> no seq churn
+        self._saved_adjust = new
+        self._adjust_seq += 1
+        try:
+            self._adjust_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._adjust_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(new), encoding="utf-8")
+            tmp.replace(self._adjust_file)
+            print(f"[gateway] operator calibration saved: {self._adjust_file}", flush=True)
+        except Exception as exc:  # noqa: BLE001 - persistence is best effort
+            print(f"[gateway] failed to save operator calibration: {exc}", flush=True)
+
     # ── input (dis)connect safety ───────────────────────────────────────────
     def _on_input_connect(self) -> None:
         """HUD (re)connected: never resume control from a stale session."""
@@ -242,11 +307,19 @@ class TeleopGateway:
         self._sent_pose = {"left": None, "right": None}
 
     def _maybe_reset_mapping(self) -> None:
-        """Clear per-hand mapping/clutch on session edges (pause/finish/start)."""
+        """Clear per-hand mapping on session edges (pause/finish/start).
+
+        The next grip in a new RUNNING segment re-begins from the live
+        state/current pose; clutch re-press inside one segment does not.
+        """
         if self.session.state != RUNNING:
             for hand in ("left", "right"):
                 self._sent_pose[hand] = None
                 self._following[hand] = False
+                self._need_begin[hand] = True
+                mapper = self._hand_mapping.get(hand)
+                if mapper is not None:
+                    mapper.disengage()
 
     # ── publishing ──────────────────────────────────────────────────────────
     async def _publish_loop(self) -> None:
@@ -287,11 +360,22 @@ class TeleopGateway:
         )
         hands: dict[str, tuple[Pose, float]] = {}
         for hand in ("left", "right"):
+            mapper = self._hand_mapping.get(hand)
+            if mapper is None:
+                mapper = create_mapping(
+                    self.mapping_name,
+                    reach_limit_m=self.cfg.reach_limit_m,
+                    smoothing_alpha=self.cfg.smoothing_alpha,
+                )
+                self._hand_mapping[hand] = mapper
             sample = self._latest.get(hand)
             sample_age_ms = (now_m - self._latest_time.get(hand, 0.0)) * 1000.0
             if sample is None or sample_age_ms > _SAMPLE_MAX_AGE_MS or not sample.grip:
                 self._sent_pose[hand] = None
                 self._following[hand] = False
+                # Clutch: releasing grip disengages so the next press
+                # re-anchors on the LAST OUTPUT (continuity, no jump).
+                mapper.disengage()
                 continue
             base = self._state.latest_pose(hand, now_m, self.cfg.grey_timeout_ms)
             if base is None or not fresh:
@@ -305,21 +389,15 @@ class TeleopGateway:
                 )
                 self._sent_pose[hand] = None
                 self._following[hand] = False
+                mapper.disengage()
                 continue
             ctrl = Pose(
                 list(sample.pose[0:3]) if sample.pose else [0, 0, 0],
                 list(sample.pose[3:7]) if sample.pose else [0, 0, 0, 1],
             )
-            mapper = self._hand_mapping.get(hand)
-            if mapper is None:
-                mapper = create_mapping(
-                    self.mapping_name,
-                    reach_limit_m=self.cfg.reach_limit_m,
-                    smoothing_alpha=self.cfg.smoothing_alpha,
-                )
-                self._hand_mapping[hand] = mapper
-            if not self._following[hand]:
+            if self._need_begin[hand]:
                 mapper.begin(base, ctrl)
+                self._need_begin[hand] = False
             pose = mapper.map(sample.grip, ctrl)
             self._sent_pose[hand] = pose
             self._following[hand] = True
@@ -396,12 +474,19 @@ class TeleopGateway:
             out["anchor"] = None
             return out
 
+        cloud_adj = self.session.status_payload()["cloud_adjust"]
+        if cloud_adj is None and self._saved_adjust:
+            cloud_adj = {
+                "seq": self._adjust_seq,
+                "left": self._saved_adjust.get("left"),
+                "right": self._saved_adjust.get("right"),
+            }
         status = {
             "type": "gateway_status",
             "state": self.session.state,
             "session": self.session.session_id,
             "cloud": self.cloud_mode,
-            "cloud_adjust": self.session.status_payload()["cloud_adjust"],
+            "cloud_adjust": cloud_adj,
             "left": hand_json("left", self._latest.get("left")),
             "right": hand_json("right", self._latest.get("right")),
         }

@@ -129,6 +129,25 @@
           right: { posR: adjust.right.posR, rotR: adjust.right.rotR }
         }));
       } catch (e) { /* 隐私模式等场景写失败不影响运行 */ }
+      sendAdjustToGateway();
+    }
+    // 远端持久化：把当前左右手变换矩阵上报网关（网关保存到机器人主机，
+    // 重连/换浏览器后经 gateway_status.cloud_adjust 自动恢复）。节流 300ms。
+    let adjustSendTimer = null;
+    function sendAdjustToGateway() {
+      if (!wsReady || adjustSendTimer) return;
+      adjustSendTimer = setTimeout(() => {
+        adjustSendTimer = null;
+        try {
+          ws.send(JSON.stringify({
+            t: performance.now() / 1000,
+            adjust: {
+              left: { posR: adjust.left.posR, rotR: adjust.left.rotR },
+              right: { posR: adjust.right.posR, rotR: adjust.right.rotR }
+            }
+          }));
+        } catch (e) {}
+      }, 300);
     }
     // 云端下发的每手变换矩阵（bundle 模式 start 帧）：seq 变化时覆盖 adjust
     // 的 posR/rotR（未下发的侧保持当前值），并随本地校准一起持久化。
@@ -158,7 +177,10 @@
 
     function connect() {
       ws = new WebSocket(wsUrl);
-      ws.onopen = () => { wsReady = true; document.getElementById('status').textContent = 'WS 已连接'; };
+      ws.onopen = () => {
+        wsReady = true; document.getElementById('status').textContent = 'WS 已连接';
+        sendAdjustToGateway();
+      };
       ws.onclose = () => { wsReady = false; document.getElementById('status').textContent = 'WS 断开，3s 重连'; setTimeout(connect, 3000); };
       ws.onerror = () => { try { ws.close(); } catch (e) {} };
       ws.onmessage = (ev) => {

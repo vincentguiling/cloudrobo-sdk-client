@@ -84,3 +84,23 @@ def test_mapping_registry_lists_builtins():
     names = available_mappings()
     assert "relative_pose" in names
     assert "passthrough" in names
+
+def test_relative_pose_clutch_repress_holds_after_controller_move():
+    """Release grip, move the controller 10cm, press again: no jump.
+
+    The re-press must re-anchor on the last output (disengage + map), not on
+    a freshly begun feedback pose.
+    """
+    m = create_mapping("relative_pose", reach_limit_m=1.0, smoothing_alpha=1.0)
+    base = Pose([0.5, 0.0, 0.3], [0, 0, 0, 1])
+    ctrl0 = Pose([0.1, 0.0, 0.0], [0, 0, 0, 1])
+    m.begin(base, ctrl0)
+    assert m.map(True, ctrl0).p == pytest.approx(base.p, abs=1e-6)
+    held = m.map(True, Pose([0.15, 0.0, 0.0], [0, 0, 0, 1]))
+    assert held.p[0] == pytest.approx(0.55, abs=1e-6)
+    # release grip -> disengage (gateway does this when grip is not pressed)
+    m.disengage()
+    # controller moves +10cm while released, then grip is pressed again
+    moved = Pose([0.25, 0.0, 0.0], [0, 0, 0, 1])
+    after = m.map(True, moved)
+    assert after.p == pytest.approx(held.p, abs=1e-6)  # continuity, no jump
