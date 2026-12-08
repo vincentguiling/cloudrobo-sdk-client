@@ -145,3 +145,20 @@ def test_local_long_press_not_finish_when_idle():
     events = s.on_buttons(False, True, 900.0)
     assert events == []
     assert s.state == IDLE
+
+def test_force_pause_from_running_for_input_loss():
+    s = OperatorSession()
+    press(s, 100.0)
+    release(s, 150.0)
+    press(s, 200.0)
+    release(s, 250.0)
+    assert s.state == RUNNING
+    ev = s.force_pause("hud disconnected")
+    assert ev is not None and ev.kind == "pause"
+    assert s.state == PAUSED
+    # already paused: no duplicate command
+    assert s.force_pause("again") is None
+    # idle: nothing to pause
+    s2 = OperatorSession()
+    assert s2.force_pause("idle") is None
+    assert s2.state == IDLE

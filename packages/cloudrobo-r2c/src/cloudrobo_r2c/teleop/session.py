@@ -279,6 +279,24 @@ class OperatorSession:
         )
         return SessionEvent("start", self.session_id, input_mode=self.input_mode)
 
+    def force_pause(self, reason: str = "") -> Optional[SessionEvent]:
+        """Safety: pause an active session when operator input is lost.
+
+        Called when the HUD websocket disconnects or a fresh connection finds
+        the session still RUNNING (e.g. headset ran out of battery). The robot
+        must stop consuming teleop actions until the operator re-confirms with
+        B/Y; a PAUSED hold keeps the last pose (robot-side session gating also
+        stops policy actions while a session is active).
+        """
+        if self.state not in (RUNNING, PAUSED):
+            return None
+        self.has_pending_sec = False
+        if self.state == PAUSED:
+            return None  # already held
+        self.state = PAUSED
+        print(f"[session] force-pause ({reason or 'input lost'}); waiting for operator", flush=True)
+        return SessionEvent("pause", self.session_id, input_mode=self.input_mode)
+
     def status_payload(self) -> dict:
         return {
             "state": self.state,

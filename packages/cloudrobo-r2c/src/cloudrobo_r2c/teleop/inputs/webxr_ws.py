@@ -40,6 +40,9 @@ class WebXrWsSource:
         self.state_getter = state_getter
         self._ws: Any = None
         self._sink: Optional[Callable[[list[InputSample]], Awaitable[None]]] = None
+        # Optional gateway hooks: called with the HUD websocket (dis)connects.
+        self.on_connect: Optional[Callable[[], None]] = None
+        self.on_disconnect: Optional[Callable[[], None]] = None
 
     def capabilities(self) -> dict:
         return {
@@ -63,6 +66,11 @@ class WebXrWsSource:
         """Serve one HUD connection until it closes."""
         self._ws = ws
         print("[gateway] headset connected", flush=True)
+        if self.on_connect is not None:
+            try:
+                self.on_connect()
+            except Exception:  # noqa: BLE001
+                pass
         try:
             await self._send_status(ws, status_getter())
             async for msg in ws:
@@ -76,6 +84,11 @@ class WebXrWsSource:
         finally:
             if self._ws is ws:
                 self._ws = None
+            if self.on_disconnect is not None:
+                try:
+                    self.on_disconnect()
+                except Exception:  # noqa: BLE001
+                    pass
             print("[gateway] headset disconnected", flush=True)
 
     async def push_status(self, status: dict) -> None:

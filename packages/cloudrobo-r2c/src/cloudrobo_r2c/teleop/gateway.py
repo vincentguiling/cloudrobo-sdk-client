@@ -35,6 +35,10 @@ from .transport import ZenohTransport
 
 WEBXr_DIR = Path(__file__).resolve().parent.parent / "webxr"
 
+# Input samples older than this are not published: after a HUD disconnect
+# (e.g. headset battery died) the last sample must not drive the robot.
+_SAMPLE_MAX_AGE_MS = 300.0
+
 
 class TeleopGateway:
     def __init__(
@@ -76,6 +80,7 @@ class TeleopGateway:
         self._following: dict[str, bool] = {"left": False, "right": False}
         self._sent_pose: dict[str, Optional[Pose]] = {"left": None, "right": None}
         self._latest: dict[str, InputSample] = {}
+        self._latest_time: dict[str, float] = {}
         self._latest_buttons = {"primary": False, "secondary": False}
         self._last_status = 0.0
         self._last_status_state = ""
@@ -108,6 +113,11 @@ class TeleopGateway:
         if self._cloud_cmd is not None:
             self._cloud_cmd.start()
         await self.source.start(self._sink)
+        # Safety hooks for HUD (dis)connects (webxr source implements them)
+        if hasattr(self.source, "on_connect"):
+            self.source.on_connect = self._on_input_connect
+        if hasattr(self.source, "on_disconnect"):
+            self.source.on_disconnect = self._on_input_disconnect
         self.heartbeat.start()
         self._publish_task = asyncio.ensure_future(self._publish_loop())
         print(
@@ -148,6 +158,7 @@ class TeleopGateway:
         for sample in samples:
             if sample.side:
                 self._latest[sample.side] = sample
+                self._latest_time[sample.side] = time.monotonic()
             if sample.buttons:
                 for name in ("primary", "secondary"):
                     if sample.buttons.get(name):
@@ -206,6 +217,30 @@ class TeleopGateway:
         self._maybe_reset_mapping()
         await self._maybe_push_status(now_ms)
 
+    # ── input (dis)connect safety ───────────────────────────────────────────
+    def _on_input_connect(self) -> None:
+        """HUD (re)connected: never resume control from a stale session."""
+        if self.session.state == RUNNING:
+            ev = self.session.force_pause("hud reconnected")
+            if ev is not None:
+                self._publish_event(ev)
+        self._sent_pose = {"left": None, "right": None}
+
+    def _on_input_disconnect(self) -> None:
+        """HUD disconnected (e.g. headset battery died): stop control safely.
+
+        Clears the retained input samples so nothing gets published from the
+        last frame, and pauses an active session (robot holds its pose until
+        the operator re-confirms with B/Y).
+        """
+        self._latest.clear()
+        self._latest_time.clear()
+        if self.session.state == RUNNING:
+            ev = self.session.force_pause("hud disconnected")
+            if ev is not None:
+                self._publish_event(ev)
+        self._sent_pose = {"left": None, "right": None}
+
     def _maybe_reset_mapping(self) -> None:
         """Clear per-hand mapping/clutch on session edges (pause/finish/start)."""
         if self.session.state != RUNNING:
@@ -239,6 +274,10 @@ class TeleopGateway:
         if not snap.has_data:
             self._warn("action frame suppressed: no state/current samples at all")
             return
+        if not self._latest:
+            # No operator input samples (HUD gone / not in XR yet): never
+            # publish from a stale session.
+            return
         # C# parity: require a sample received AFTER entering RUNNING, and
         # within the grey timeout.
         fresh = (
@@ -249,7 +288,8 @@ class TeleopGateway:
         hands: dict[str, tuple[Pose, float]] = {}
         for hand in ("left", "right"):
             sample = self._latest.get(hand)
-            if sample is None or not sample.grip:
+            sample_age_ms = (now_m - self._latest_time.get(hand, 0.0)) * 1000.0
+            if sample is None or sample_age_ms > _SAMPLE_MAX_AGE_MS or not sample.grip:
                 self._sent_pose[hand] = None
                 self._following[hand] = False
                 continue
