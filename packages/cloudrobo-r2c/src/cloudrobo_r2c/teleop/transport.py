@@ -43,7 +43,12 @@ class ZenohTransport:
             )
         tls = self.cfg.zenoh.tls
         if tls.enabled:
-            zcfg.insert_json5("transport/link/tls/enabled", "true")
+            # zenoh 1.x (eclipse-zenoh) TLS keys — confirmed against
+            # zenoh-python 1.9 Config defaults:
+            #   transport/link/tls/{root_ca_certificate, enable_mtls,
+            #                        connect_private_key, connect_certificate,
+            #                        verify_name_on_connect}
+            zcfg.insert_json5("transport/link/tls/enable_mtls", "true")
             if tls.root_ca:
                 zcfg.insert_json5(
                     "transport/link/tls/root_ca_certificate",
@@ -59,6 +64,7 @@ class ZenohTransport:
                     "transport/link/tls/connect_certificate",
                     json.dumps(tls.public_cert),
                 )
+            zcfg.insert_json5("transport/link/tls/verify_name_on_connect", "true")
         self._session = zenoh.open(zcfg)
 
     def close(self) -> None:

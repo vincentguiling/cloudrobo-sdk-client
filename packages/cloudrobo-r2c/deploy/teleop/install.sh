@@ -51,6 +51,9 @@ VENV="${WORKDIR}/venv"
 "${VENV}/bin/pip" install --upgrade pip >/dev/null
 echo "[install] installing ${PACKAGE}"
 "${VENV}/bin/pip" install "${PACKAGE}"
+# The teleop runtime also needs: numpy (models wrappers), cryptography
+# (HTTPS cert helper), and protobuf >= the gencode of the built wheel.
+"${VENV}/bin/pip" install --upgrade "protobuf>=7.36.2" numpy cryptography
 
 # ── 2. operator config (do not overwrite an existing one) ────────────────
 CONFIG="${WORKDIR}/teleop-operator.yaml"
@@ -155,6 +158,8 @@ ${AFTER_LINE}
 StartLimitIntervalSec=0
 
 [Service]
+# ExecStartPre may wait up to 120 s for the r2c client; allow it.
+TimeoutStartSec=infinity
 Type=simple
 WorkingDirectory=${WORKDIR}
 Environment=PYTHONUNBUFFERED=1
