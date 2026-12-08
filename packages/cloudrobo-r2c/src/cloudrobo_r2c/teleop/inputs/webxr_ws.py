@@ -76,6 +76,28 @@ class WebXrWsSource:
             async for msg in ws:
                 if msg.type.name != "TEXT":
                     continue
+                # Explicit XR enter/exit marker from the HUD page:
+                #   {"t": ..., "xr": true}   entering immersive mode
+                #   {"t": ..., "xr": false}  leaving immersive mode / desktop
+                # Entering re-requires operator confirmation (gateway force-pauses
+                # a still-RUNNING session); leaving counts as input loss.
+                try:
+                    marker = json.loads(msg.data)
+                except (TypeError, ValueError):
+                    marker = None
+                if (
+                    isinstance(marker, dict)
+                    and "xr" in marker
+                    and not marker.get("left")
+                    and not marker.get("right")
+                ):
+                    cb = self.on_connect if marker.get("xr") is True else self.on_disconnect
+                    if cb is not None:
+                        try:
+                            cb()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    continue
                 samples = self._parse_frame(msg.data)
                 if samples:
                     await self._emit(samples)

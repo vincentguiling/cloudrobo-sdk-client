@@ -229,6 +229,15 @@
     // 手柄 pose 取不到（环停在原点不动）。local 在 AR/VR 都可用，且相对控制只需要
     // 相对量，故统一用 local。
     renderer.xr.setReferenceSpaceType('local');
+    // 进入/退出 XR 时显式通知网关：sessionend 等同输入丢失（网关暂停会话、
+    // 丢弃样本）；sessionstart（重进）时网关若仍在 RUNNING 会强制暂停，
+    // 要求操作员重新 B/Y 确认（2026-12-08 安全修复）。
+    renderer.xr.addEventListener('sessionstart', () => {
+      try { if (wsReady) ws.send(JSON.stringify({ t: performance.now() / 1000, xr: true })); } catch (e) {}
+    });
+    renderer.xr.addEventListener('sessionend', () => {
+      try { if (wsReady) ws.send(JSON.stringify({ t: performance.now() / 1000, xr: false })); } catch (e) {}
+    });
     document.body.appendChild(renderer.domElement);
     document.body.appendChild(VRButton.createButton(renderer));
     addEventListener('resize', () => {
@@ -915,31 +924,12 @@
           msg[side].raw = { p: ctrlPosNow[side].toArray(), r: ctrlQuatNow[side].toArray() };
         }
       } else {
-        const t = time / 1000.0;
-        for (const [name, obj, ph] of [['left', ctrlLeft, 0], ['right', ctrlRight, Math.PI]]) {
-          obj.visible = true;
-          // 桌面演示轨迹放在视野下方（接近真实胸前手柄位置），避免遮挡 HUD 面板
-          obj.position.set(0.15 * Math.sin(t * 1.1 + ph), -0.20 + 0.05 * Math.sin(t * 0.8 + ph), -0.4 + 0.08 * Math.sin(t * 1.3 + ph));
-          obj.rotation.set(0.3 * Math.sin(t + ph), 0.5 * Math.sin(t * 0.7 + ph), 0);
-          ctrlPosNow[name].copy(obj.position);
-          ctrlQuatNow[name].copy(obj.quaternion);
-          const qnRawD = quatContinuityFix(ctrlQuatNow[name].toArray(), prevQuatNowStore[name]);
-          ctrlQuatNow[name].set(qnRawD[0], qnRawD[1], qnRawD[2], qnRawD[3]);
-          const eff = applyAdjust(adjust[name],
-            ctrlPosNow[name].toArray(), ctrlQuatNow[name].toArray(),
-            deltaBase(name), headQArr);
-          ctrlPosEff[name].set(eff.p[0], eff.p[1], eff.p[2]);
-          ctrlQuatEff[name].set(eff.q[0], eff.q[1], eff.q[2], eff.q[3]);
-          const qnEffD = quatContinuityFix(eff.q, prevQuatEffStore[name]);
-          ctrlQuatEff[name].set(qnEffD[0], qnEffD[1], qnEffD[2], qnEffD[3]);
-          // 3D 手柄环/三轴保持原始位姿（校准由幽灵手柄表达）
-          const ghostD = name === 'left' ? ghostLeft : ghostRight;
-          ghostD.visible = true;
-          ghostD.position.copy(ctrlPosEff[name]);
-          ghostD.quaternion.copy(ctrlQuatEff[name]);
-          msg[name] = readHand({ position: ctrlPosEff[name], quaternion: ctrlQuatEff[name], gamepad: { buttons: { 1: { pressed: Math.sin(t) > -0.2 }, 0: { value: 0.5 } } } });
-          msg[name].raw = { p: ctrlPosNow[name].toArray(), r: ctrlQuatNow[name].toArray() };
-        }
+        // 桌面模式（未进入 VR）：不再合成/不再发送手柄位姿。
+        // 2026-12-08 安全事故修复：此前桌面演示会画圆并周期性伪造 grip，
+        // 若网关仍处于 RUNNING，这些「未进入 VR 的位姿」会驱动机器人。
+        // 未进入 XR 时只显示 HUD 状态面板，不产生任何控制输入。
+        ctrlLeft.visible = false;
+        ctrlRight.visible = false;
       }
 
       // 手柄环颜色：左右手固定基色（左绿右橙），亮度表达 per-hand 状态
