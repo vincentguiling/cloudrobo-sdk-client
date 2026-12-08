@@ -112,17 +112,24 @@ class StateCurrentReceiver:
 
     # ── extraction ───────────────────────────────────────────────────────────
     def _extract_poses_pb(self, msg: Any) -> dict[str, Pose]:
+        """Map the configured end-effector names onto the standard hand keys.
+
+        The gateway (session, mapping, HUD status) always uses "left"/"right";
+        ``effector_names`` only selects which names to read from the robot's
+        state/current (e.g. [left_ee, right_ee] on linglong).
+        """
         poses: dict[str, Pose] = {}
+        standard = ("left", "right")
         if self.cfg.source == "joint_states":
-            for name in self.cfg.effector_names:
+            for i, name in enumerate(self.cfg.effector_names[:2]):
                 pose = self._find_pose_in_joint_states(msg.joint_states, name)
                 if pose is not None:
-                    poses[name] = pose
+                    poses[standard[i]] = pose
             return poses
-        for name in self.cfg.effector_names:
+        for i, name in enumerate(self.cfg.effector_names[:2]):
             pose = self._find_pose_in_end_effectors(msg.end_effector_poses, name)
             if pose is not None:
-                poses[name] = pose
+                poses[standard[i]] = pose
         return poses
 
     def _find_pose_in_end_effectors(self, ee: Any, match: str) -> Optional[Pose]:
