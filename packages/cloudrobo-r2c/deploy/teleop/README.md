@@ -51,6 +51,25 @@ journalctl --user -u teleop-gateway.service -f
 - **HTTPS 自签证书**（浏览器安全访问）：脚本生成在 `~/cloudrobo-teleop/tls/`，由 `--ssl-cert/--ssl-key` 使用；
 - 两者不要混放（`bundle/` vs `tls/`）。
 
+## state/current 适配（linglong 示例）
+
+遥操端从机器人 `state/current` 读取末端位姿作为相对控制基准。不同机器人发布格式不同：
+
+```yaml
+# linglong：末端位姿名 left_ee/right_ee，6 维 xyzrpy（ZYX 内旋欧拉角，弧度）
+state_current:
+  source: end_effector_poses
+  effector_names: [left_ee, right_ee]
+  format: euler
+  euler_order: zyx
+# 其他机器人若发布 7 维四元数位姿：format: quat（默认）
+```
+
+**注意**：`euler_order` 必须与机器人端 RPY 约定一致——linglong 的适配器
+（`examples/linglong/robot/linglong_adapter.py::_pose7_to_xyzrpy`）输出的是
+**ZYX 内旋 RPY**，因此配 `zyx`；按 `xyz` 解析会导致基准姿态错误（手柄增量
+方向看上去与 .NET 版不一致）。
+
 ## 验证
 
 1. `systemctl --user status teleop-gateway` 为 active；
