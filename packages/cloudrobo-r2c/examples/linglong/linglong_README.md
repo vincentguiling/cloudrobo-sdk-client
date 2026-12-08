@@ -122,9 +122,10 @@ python examples/linglong/cloud_adapter.py --control-mode chassis --chassis-vx 0.
 采集失败时兜底；home_pose 默认读取 repo 根 `config/robot_config.yaml`（现场值），
 可用 `--home-config` 指定。
 
-启动时先执行**标定阶段**：单独下发 3 个末端动作 A→B→C，并采集每个动作执行后
-观测到的实际关节角（作为关节 A/B/C 的目标），保证「末端 A ↔ 关节 A、末端 C ↔
-关节 C」是同一状态，随后进入 12 步循环。
+启动时先在**阶段 0** 下发一次「关节组 = `home_pose`」（回 home，约 2s），随后进入
+**标定阶段**：单独下发 3 个末端动作 A→B→C，并采集每个动作执行后观测到的实际关节角
+（作为关节 A/B/C 的目标），保证「末端 A ↔ 关节 A、末端 C ↔ 关节 C」是同一状态，
+最后进入 12 步循环。
 
 ## 4. 能力与通道速查
 

@@ -450,11 +450,12 @@ def run_linglong_cloud_adapter(args: argparse.Namespace) -> None:
     seq6_pending_group = None
     seq6_loop_index = 0
     seq6_base_eef: Dict[str, List[float]] = {}
+    seq6_home_done = False
 
     def on_observation(observation: Any) -> None:
         nonlocal action_index, eef_baseline, gripper, joint_baseline
         nonlocal seq6_joint_by_group, seq6_pending_group, seq6_loop_index
-        nonlocal seq6_base_eef
+        nonlocal seq6_base_eef, seq6_home_done
 
         if logger.isEnabledFor(logging.DEBUG):
             normalized = normalize_for_logging(observation)
@@ -465,6 +466,34 @@ def run_linglong_cloud_adapter(args: argparse.Namespace) -> None:
         now_ms = int(time.time() * 1000)
         index = action_index % (len(SEQ6_STEPS) if mode == MODE_SEQ6 else (3 if mode != MODE_CHASSIS else 1))
         if mode == MODE_SEQ6:
+            # 阶段 0：先把关节组置到 home_pose（一次性），随后再标定/循环
+            if not seq6_home_done:
+                if home_pose:
+                    names = list(LINGLONG_JOINT_NAMES)
+                    try:
+                        names = list(observation.joint_states.names) or names
+                    except Exception:
+                        names = list(LINGLONG_JOINT_NAMES)
+                    if len(names) != N_JOINTS:
+                        names = list(LINGLONG_JOINT_NAMES)
+                    action = build_seq6_joint_action(
+                        now_ms=now_ms,
+                        joint_names=names,
+                        gripper=0.5,
+                        base_joints=home_pose,
+                        sign=0,
+                        chunk_size=args.chunk_size,
+                    )
+                    client.publish_actions(action)
+                    seq6_home_done = True
+                    action_index += 1
+                    logger.info(
+                        "[%s] seq6: sent home joints first (before loop)",
+                        ADAPTER_NAME,
+                    )
+                    return
+                seq6_home_done = True
+
             # 阶段 1（标定）：先单独执行 3 个末端动作 A→B→C，每步执行后的
             # 观测关节即该组结果 —— 保证「末端 A ↔ 关节 A、末端 C ↔ 关节 C」
             # 是同一状态（关节组不再用 B±Δ 近似）。
