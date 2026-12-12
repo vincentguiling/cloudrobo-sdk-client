@@ -65,6 +65,38 @@ client.publish_observations({
 }, image_encode="h264")
 ```
 
+## 遥操（cloudrobo r2c teleop）
+
+遥操端随 `[teleop]` extra 发布（`pip install "hw-cloudrobo-r2c[teleop]"`），提供两个默认设备：
+
+```bash
+# VR 设备（默认）：伺服 WebXR HUD 页面 + /ws；B/Y 控制会话
+cloudrobo r2c teleop gateway --port 8000
+
+# mock 设备（无头显）：按 state/current 末端位姿上下左右小幅偏移自动发动作
+cloudrobo r2c teleop mock
+
+# 连云（bundle 模式）：凭据包驱动云端控制会话
+cloudrobo r2c teleop gateway --bundle <cert-config.zip>
+
+# 诊断工具
+cloudrobo r2c teleop bench --seconds 20
+cloudrobo r2c teleop wsdriver --port 8000
+cloudrobo r2c teleop state-inspect --endpoint tcp/127.0.0.1:7447
+cloudrobo r2c teleop cloud-cmd start --session <id>
+```
+
+环境要求：Python >= 3.10（推荐 3.12）；Windows / Linux / macOS（eclipse-zenoh
+原生绑定三平台均有发布）；本地模式需可达 Zenoh Router
+（`zenohd --listen tcp/0.0.0.0:7447`），bundle 连云模式需平台凭据包。
+**WebXR 要求 secure context**：推荐 `adb reverse` 后用 `http://localhost:8000`
+（localhost 视为安全上下文）；通过局域网 IP 访问需 HTTPS——
+`cloudrobo r2c teleop cert --ip <本机局域网IP>` 生成自签证书后
+`gateway --ssl-cert server_cert.pem --ssl-key server_key.pem`。
+输入源/映射接入见 [遥操端接入指南](docs/design/r2c-teleop.md)。
+
+机器人端不变：`cloudrobo r2c client --robot-config ...`。
+
 ## 文档
 
 | 文档 | 说明 |
