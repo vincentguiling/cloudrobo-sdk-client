@@ -1,0 +1,49 @@
+# 节卡人形机器人 R2C 观测链路 mock 配置（无 SDK、无控制器、无网络）
+#
+# 与 robot_config.yaml 使用同一套 mapping 契约，只是 hardware.type 换成
+# jaka_humanoid_mock。用于验证：entry point 解析、配置 schema、观测
+# mapping、下发 inert 映射以及 JSON/proto 观测输出。输出为固定静态位姿。
+
+schema_version: "v2.1"
+
+runtime:
+  publish_hz: 30.0
+  max_duration_s: 0.0
+  dry_run: true
+  action_response_timeout_s: 3.0
+  action_response_timeout_initial_s: 3.0
+  action_response_timeout_backoff: 3.0
+  max_enqueue_actions_per_chunk: 60
+  enable_action_chunk_alignment: false
+  skip_initial_observations: 1
+  heartbeat: { enabled: true, interval_ms: 600, jitter_ms: 50,
+               status: ONLINE, mode: AUTO }
+  keyboard_control:
+    enabled: false
+
+hardware:
+  type: "jaka_humanoid_mock"
+  config: {}                         # mock 不需要 ip / sdk_root
+
+translator:
+  type: "configurable"
+
+device_to_r2c:
+  task: "jaka_humanoid observation (mock)"
+  mappings:
+    - target_key: "joint_states.names"
+      source_path: "joint_states.names"
+    - target_key: "joint_states.position"
+      source_path: "joint_states.position"
+    - target_key: "end_effector_poses.names"
+      source_path: "end_effector_poses.names"
+      required: false
+    - target_key: "end_effector_poses.pose"
+      source_path: "end_effector_poses.pose"
+      required: false
+
+r2c_to_device:
+  mappings:
+    - target: "ignored_no_actions"
+      source: "extensions.jaka_humanoid_no_actions"
+      required: false

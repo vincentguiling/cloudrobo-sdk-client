@@ -1,0 +1,50 @@
+"""jaka_humanoid_robot — JAKA K1/Kargo 人形机器人 R2C 适配器包。
+
+包根即本目录（examples/jaka_humanoid/robot），以三方适配器模式经
+entry-points 注册：
+
+    安装：uv pip install -e examples/jaka_humanoid/robot
+    entry points（r2c_sdk.adapters）：
+        jaka_humanoid       → 真机（SDK V2.3.4_DUAL ``jkrc``，懒加载）
+        jaka_humanoid_mock  → 软件 mock（无 SDK / 无网络，仅观测链路联调）
+
+本适配器只接入观测；不接入动作、告警、事件、state/current、导航或相机。
+"""
+
+from .jaka_humanoid_adapter import (
+    BODY_JOINT_NAMES,
+    EEF_POSE_NAMES,
+    EXT_AXIS_SCALES,
+    EXT_JOINT_NAMES,
+    HEAD_JOINT_NAMES,
+    JAKA_HUMANOID_JOINT_NAMES,
+    LEFT_ARM_JOINT_NAMES,
+    N_ARM_JOINTS,
+    N_BODY_AXES,
+    N_EXT_AXES,
+    N_HEAD_AXES,
+    RIGHT_ARM_JOINT_NAMES,
+    JakaHumanoidHardwareAdapter,
+    JakaHumanoidMockAdapter,
+    create_jaka_humanoid_adapter,
+    create_jaka_humanoid_mock_adapter,
+)
+
+__all__ = [
+    "BODY_JOINT_NAMES",
+    "EEF_POSE_NAMES",
+    "EXT_AXIS_SCALES",
+    "EXT_JOINT_NAMES",
+    "HEAD_JOINT_NAMES",
+    "JAKA_HUMANOID_JOINT_NAMES",
+    "JakaHumanoidHardwareAdapter",
+    "JakaHumanoidMockAdapter",
+    "LEFT_ARM_JOINT_NAMES",
+    "N_ARM_JOINTS",
+    "N_BODY_AXES",
+    "N_EXT_AXES",
+    "N_HEAD_AXES",
+    "RIGHT_ARM_JOINT_NAMES",
+    "create_jaka_humanoid_adapter",
+    "create_jaka_humanoid_mock_adapter",
+]

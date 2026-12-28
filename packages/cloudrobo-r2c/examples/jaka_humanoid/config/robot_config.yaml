@@ -1,0 +1,71 @@
+# 节卡（JAKA）人形机器人 K1/Kargo 真机 R2C 配置（cloudroboclient 统一入口）
+#
+# 接入范围：只接入【观测】，不接入告警、事件、state/current 状态上报、
+# 相机、夹爪、导航或动作。适配器 connect() 只做 SDK login，不下发任何
+# power_on / enable / servo / EDG 命令；也不请求控制器状态流。
+#
+# 观测内容：
+# - joint_states：左臂 7 + 右臂 7 + 外部轴
+#   * K1 人形：4 个身体/腰部轴 + 2 个头部轴 = 20 关节
+#   * Kargo：4 个身体轴 = 18 关节
+#   名称 left_arm_j1..7, right_arm_j1..7, body_j1..j4[, head_j1..head_j2]；
+#   位置单位 m / rad
+# - end_effector_poses：left_ee / right_ee，7 维 [x,y,z,qx,qy,qz,qw]（m）
+#   若控制器不响应 kine_forward，这一项自动省略，joint_states 仍正常上报。
+#
+# 安全提示：本适配器为纯观测，收到动作只记录 warning、永不执行。
+# 现场仍需有人值守急停；不要用本配置配合任何动作闭环。
+
+schema_version: "v2.1"
+
+runtime:
+  publish_hz: 30.0
+  max_duration_s: 0.0
+  dry_run: true                      # 纯观测：动作永远不下发
+  action_response_timeout_s: 3.0
+  action_response_timeout_initial_s: 3.0
+  action_response_timeout_backoff: 3.0
+  max_enqueue_actions_per_chunk: 60
+  enable_action_chunk_alignment: false
+  skip_initial_observations: 1
+  # 会话心跳属于连接保活，不是 state/current；间隔按现场会话要求调整。
+  heartbeat: { enabled: true, interval_ms: 600, jitter_ms: 50,
+               status: ONLINE, mode: AUTO }
+  keyboard_control:
+    enabled: false                   # 无动作，不提供键盘控制
+
+hardware:
+  type: "jaka_humanoid"              # entry point（r2c_sdk.adapters）
+  config:
+    # SDK V2.3.4_DUAL 交付根目录；其下 lib/<arch>/python3/jkrc*.so 被懒加载。
+    sdk_root: "D:/CloudRobo/cloudrobo-sdk-client/SDK V2.3.4_DUAL"
+    ip: "192.168.1.101"              # 现场按实际控制器 IP 修改
+
+translator:
+  type: "configurable"
+
+# ── 上行：adapter.get_observation() → R2C Observations ────────────────
+device_to_r2c:
+  task: "jaka_humanoid observation"
+  mappings:
+    - target_key: "joint_states.names"
+      source_path: "joint_states.names"
+    - target_key: "joint_states.position"
+      source_path: "joint_states.position"
+    # 以下不请求速度/力矩：SDK V2.3.4_DUAL 未提供对应的只读关节反馈。
+    # 末端位姿为可选：FK 不可用时适配器省略该项，不阻塞关节观测。
+    - target_key: "end_effector_poses.names"
+      source_path: "end_effector_poses.names"
+      required: false
+    - target_key: "end_effector_poses.pose"
+      source_path: "end_effector_poses.pose"
+      required: false
+
+# ── 下行：仅保留 schema 要求的映射，实际不驱动任何设备 ────────────────
+# source 字段在 R2C 动作中不存在，因此不会产生任何发送给适配器的 action；
+# 即使有动作到达，adapter.send_action() 也只记录 warning 并忽略。
+r2c_to_device:
+  mappings:
+    - target: "ignored_no_actions"
+      source: "extensions.jaka_humanoid_no_actions"
+      required: false
