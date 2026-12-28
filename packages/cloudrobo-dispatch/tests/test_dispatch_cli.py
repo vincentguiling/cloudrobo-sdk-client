@@ -126,6 +126,24 @@ class TestDispatchCli:
         assert result.exit_code != 0
         client.list_dispatcher_tasks.assert_not_called()
 
+    def test_list_tasks_passes_zero_offset(self):
+        client = MagicMock()
+        client.list_dispatcher_tasks.return_value = {"tasks": []}
+        result = _invoke(
+            _runner(),
+            ["list-tasks", "--session-id", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "--offset", "0"],
+            client,
+        )
+        assert result.exit_code == 0, result.output
+        client.list_dispatcher_tasks.assert_called_once_with(
+            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sort_key="updated_at", sort_dir="DESC", offset=0
+        )
+
+    def test_list_tasks_offset_help_describes_rows_to_skip(self):
+        result = _runner().invoke(dispatch, ["list-tasks", "--help"])
+        assert result.exit_code == 0, result.output
+        assert "跳过的行数" in result.output
+
     def test_list_tasks_rejects_invalid_offset(self):
         client = MagicMock()
         client.list_dispatcher_tasks.return_value = {"tasks": []}

@@ -79,7 +79,7 @@ def create_task(ctx, session_id, constraints_json, name, task, dry_run):
 @dispatch.command("list-tasks")
 @click.option("--session-id", required=False, default=None, callback=_validate_session_id, help='会话ID', cls=MarkedOption)
 @click.option("--limit", type=click.IntRange(1, 100), help='每页数据条数', cls=MarkedOption)
-@click.option("--offset", type=click.IntRange(0, 10000), help='分页页码偏移量', cls=MarkedOption)
+@click.option("--offset", type=click.IntRange(0, 10000), help='分页查询偏移量（跳过的行数，从 0 开始）', cls=MarkedOption)
 @click.option("--sort-key", type=click.Choice(['create_at', 'created_at', 'update_at', 'updated_at'], case_sensitive=False), callback=_validate_sort_key, default='updated_at', help='排序字段，支持created_at, updated_at, create_at, update_at，默认值updated_at。', cls=MarkedOption)
 @click.option("--sort-dir", type=click.Choice(['ASC', 'DESC'], case_sensitive=False), callback=_validate_sort_dir, default='DESC', help='结果排序方式。支持DESC(desc)，ASC(asc)，默认值DESC。', cls=MarkedOption)
 @click.option("--status", type=click.Choice(['CANCELLED', 'COMPLETED', 'FAILED', 'RUNNING'], case_sensitive=False), callback=_validate_status, help='根据执行状态查询相关日志。', cls=MarkedOption)

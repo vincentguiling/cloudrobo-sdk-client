@@ -45,7 +45,7 @@ cloudrobo dispatch list-tasks --session-id <id> [--limit <n>] [--offset <n>] [--
 |------|------|------|
 | `--session-id` | 否（默认当前工作空间） | 会话 ID |
 | `--limit` | 否 | 每页数量(1-100) |
-| `--offset` | 否 | 偏移量(0-10000) |
+| `--offset` | 否 | 分页查询偏移量（跳过的行数，从 0 开始，0-10000） |
 | `--sort-key` | 否 | 排序字段（默认 updated_at，支持 created_at/updated_at/create_at/update_at） |
 | `--sort-dir` | 否 | 排序方向（ASC/DESC，默认 DESC） |
 | `--status` | 否 | 按执行状态筛选（RUNNING/COMPLETED/FAILED/CANCELLED） |
