@@ -2,7 +2,8 @@
 #
 # 与 robot_config.yaml 使用同一套 mapping 契约，只是 hardware.type 换成
 # jaka_humanoid_mock。用于验证：entry point 解析、配置 schema、观测
-# mapping、下发 inert 映射以及 JSON/proto 观测输出。输出为固定静态位姿。
+# mapping、下发 inert 映射以及 JSON/proto 观测输出。输出为固定静态位姿、
+# 固定关节角与合成相机帧（already_rectified，无畸变）。
 
 schema_version: "v2.1"
 
@@ -40,6 +41,69 @@ device_to_r2c:
       required: false
     - target_key: "end_effector_poses.pose"
       source_path: "end_effector_poses.pose"
+      required: false
+
+    # 图像为合成已去畸变帧；元数据与真机配置同契约。
+    - target_key: "extensions.intrinsics_cam_high_K"
+      source_value: [[607.947632, 0.0, 642.557617], [0.0, 607.988831, 368.331146], [0.0, 0.0, 1.0]]
+      extension: { dtype: FLOAT64, shape: [3, 3] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_high_hw"
+      source_value: [720, 1280]
+      extension: { dtype: INT32, shape: [2] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_high_model"
+      source_value: "already_rectified"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_high_distortion"
+      source_value: []
+      extension: { dtype: FLOAT64, shape: [0] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_left_wrist_K"
+      source_value: [[393.591583, 0.0, 324.896057], [0.0, 393.027588, 234.528015], [0.0, 0.0, 1.0]]
+      extension: { dtype: FLOAT64, shape: [3, 3] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_left_wrist_hw"
+      source_value: [480, 640]
+      extension: { dtype: INT32, shape: [2] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_left_wrist_model"
+      source_value: "already_rectified"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_left_wrist_distortion"
+      source_value: []
+      extension: { dtype: FLOAT64, shape: [0] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_right_wrist_K"
+      source_value: [[393.057495, 0.0, 319.840363], [0.0, 392.535309, 231.808304], [0.0, 0.0, 1.0]]
+      extension: { dtype: FLOAT64, shape: [3, 3] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_right_wrist_hw"
+      source_value: [480, 640]
+      extension: { dtype: INT32, shape: [2] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_right_wrist_model"
+      source_value: "already_rectified"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_right_wrist_distortion"
+      source_value: []
+      extension: { dtype: FLOAT64, shape: [0] }
+      required: false
+
+    - target_key: "images.color.front"
+      source_path: "head"
+      transforms: ndarray_to_jpeg
+      required: false
+    - target_key: "images.color.left_wrist"
+      source_path: "left"
+      transforms: ndarray_to_jpeg
+      required: false
+    - target_key: "images.color.right_wrist"
+      source_path: "right"
+      transforms: ndarray_to_jpeg
       required: false
 
 r2c_to_device:

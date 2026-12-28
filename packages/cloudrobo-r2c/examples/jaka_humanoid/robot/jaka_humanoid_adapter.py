@@ -13,9 +13,16 @@ The only SDK calls after login are the read-only observation getters:
   populate ``end_effector_poses`` as 7-D poses in metres/quaternion.  If the
   controller does not answer FK, the joint observation is still published.
 
+Cameras configured under ``hardware.config.cameras`` are captured with
+OpenCV and rectified in the adapter before publication.  Each camera declares
+its calibration ``K``, distortion ``model``/``distortion`` and output size; the
+uploaded intrinsics metadata therefore always uses
+``model="already_rectified"`` and an empty distortion array, while the local
+undistortion still uses the supplied calibration.
+
 The downstream side is intentionally inert: ``send_action`` logs and ignores
-anything it receives.  Alerts, events, ``state/current``, navigation, cameras
-and gripper observations are out of scope for this integration.
+anything it receives.  Alerts, events, ``state/current``, navigation and
+gripper observations are out of scope for this integration.
 """
 
 from __future__ import annotations
@@ -26,9 +33,13 @@ import math
 import platform
 import struct
 import sys
+import threading
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+import numpy as np
 from cloudrobo_r2c.core.interfaces import IRobotHardwareAdapter
 
 logger = logging.getLogger(__name__)
@@ -374,6 +385,344 @@ def _load_jkrc(sdk_root: str = "") -> Any:
         ) from exc
 
 
+# ── camera observation (OpenCV capture + local undistortion) ─────────────
+# Calibration models accepted in hardware.config.cameras.<name>.calibration.
+# All of them are consumed locally to rectify frames; the uploaded metadata
+# always reports model="already_rectified" and an empty distortion array.
+_CAMERA_CALIBRATION_MODELS: Dict[str, Tuple[int, ...]] = {
+    "rational_polynomial": (8,),
+    "inverse_brown_conrady": (4, 5, 8),
+    "brown_conrady": (4, 5, 8),
+    "plumb_bob": (4, 5, 8),
+}
+_CAMERA_FIRST_FRAME_TIMEOUT_S = 3.0
+
+_MOCK_CAMERA_SIZES: Dict[str, Tuple[int, int]] = {
+    "head": (720, 1280),
+    "left": (480, 640),
+    "right": (480, 640),
+}
+_MOCK_CAMERA_COLORS: Dict[str, Tuple[int, int, int]] = {
+    "head": (160, 144, 128),
+    "left": (96, 144, 96),
+    "right": (96, 112, 144),
+}
+_mock_frame_cache: Dict[str, np.ndarray] = {}
+
+
+@dataclass(frozen=True)
+class _CameraSpec:
+    name: str
+    serial: str
+    source: Any
+    width: int
+    height: int
+    fps: int
+    k: np.ndarray
+    distortion: np.ndarray
+    model: str
+
+
+def _positive_int(value: Any, label: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be a positive integer, got {value!r}")
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a positive integer, got {value!r}") from exc
+    if number <= 0:
+        raise ValueError(f"{label} must be a positive integer, got {value!r}")
+    return number
+
+
+def _parse_camera_spec(name: str, raw: Any) -> _CameraSpec:
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"cameras.{name} must be a mapping")
+    width = _positive_int(raw.get("width"), f"cameras.{name}.width")
+    height = _positive_int(raw.get("height"), f"cameras.{name}.height")
+    fps = _positive_int(raw.get("fps", 30), f"cameras.{name}.fps")
+    source = raw.get("source")
+    serial = str(raw.get("serial") or "").strip()
+    if source is None and not serial:
+        raise ValueError(f"cameras.{name} requires 'source' or 'serial'")
+
+    calibration = raw.get("calibration")
+    if not isinstance(calibration, Mapping):
+        raise ValueError(f"cameras.{name}.calibration must be a mapping")
+    raw_k = calibration.get("K")
+    if raw_k is None:
+        raise ValueError(f"cameras.{name}.calibration.K is required")
+    try:
+        k = np.asarray(raw_k, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"cameras.{name}.calibration.K must be a 3x3 numeric matrix") from exc
+    if k.shape != (3, 3) or not np.isfinite(k).all():
+        raise ValueError(f"cameras.{name}.calibration.K must be a finite 3x3 matrix")
+    model = str(calibration.get("model") or "").strip()
+    if model not in _CAMERA_CALIBRATION_MODELS:
+        raise ValueError(
+            f"cameras.{name}.calibration.model must be one of "
+            f"{sorted(_CAMERA_CALIBRATION_MODELS)}, got {model!r}"
+        )
+    raw_d = calibration.get("distortion")
+    if raw_d is None:
+        raise ValueError(f"cameras.{name}.calibration.distortion is required")
+    try:
+        distortion = np.asarray(raw_d, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"cameras.{name}.calibration.distortion must be a numeric list") from exc
+    allowed_lengths = _CAMERA_CALIBRATION_MODELS[model]
+    if distortion.ndim != 1 or distortion.size not in allowed_lengths:
+        raise ValueError(
+            f"cameras.{name}.calibration.distortion for model {model!r} must have "
+            f"{allowed_lengths} coefficients, got shape {distortion.shape}"
+        )
+    if not np.isfinite(distortion).all():
+        raise ValueError(f"cameras.{name}.calibration.distortion must be finite")
+    return _CameraSpec(
+        name=name,
+        serial=serial,
+        source=source,
+        width=width,
+        height=height,
+        fps=fps,
+        k=k,
+        distortion=distortion,
+        model=model,
+    )
+
+
+def _parse_cameras(raw: Any) -> Dict[str, _CameraSpec]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ValueError("hardware.config.cameras must be a mapping")
+    return {str(name): _parse_camera_spec(str(name), spec) for name, spec in raw.items()}
+
+
+def _resolve_camera_source(
+    source: Any,
+    serial: str,
+    name: str,
+    *,
+    by_id_dir: Optional[Path] = None,
+) -> Any:
+    """Resolve an explicit index/path, or a Linux serial under /dev/v4l/by-id."""
+    if source is not None and str(source).strip() != "":
+        if isinstance(source, int):
+            return source
+        text = str(source).strip()
+        try:
+            return int(text)
+        except ValueError:
+            return text
+    if not serial:
+        raise ValueError(f"camera {name!r} requires 'source' or 'serial'")
+    if not sys.platform.startswith("linux"):
+        raise RuntimeError(
+            f"camera {name!r}: automatic serial lookup is only supported on Linux; "
+            f"set cameras.{name}.source explicitly (serial {serial!r})"
+        )
+    directory = by_id_dir if by_id_dir is not None else Path("/dev/v4l/by-id")
+    matches = sorted(directory.glob(f"*{serial}*")) if directory.is_dir() else []
+    if not matches:
+        raise RuntimeError(
+            f"camera {name!r}: no /dev/v4l/by-id entry matches serial {serial!r}; "
+            f"set cameras.{name}.source explicitly"
+        )
+    preferred = [m for m in matches if "video-index0" in m.name] or matches
+    return str(preferred[0].resolve())
+
+
+def _load_cv2() -> Any:
+    try:
+        import cv2
+    except ImportError as exc:
+        raise RuntimeError(
+            "jaka_humanoid cameras require OpenCV (cv2); install the r2c client extra"
+        ) from exc
+    return cv2
+
+
+def _init_rectification_maps(cv2: Any, spec: _CameraSpec) -> Tuple[Any, Any]:
+    map1, map2 = cv2.initUndistortRectifyMap(
+        spec.k,
+        spec.distortion,
+        None,
+        spec.k,
+        (spec.width, spec.height),
+        cv2.CV_16SC2,
+    )
+    return map1, map2
+
+
+def _rectify_frame(
+    cv2: Any,
+    frame: np.ndarray,
+    spec: _CameraSpec,
+    map1: Any,
+    map2: Any,
+) -> np.ndarray:
+    """Normalise to the calibrated size, then undistort with the local K/D."""
+    if frame.shape[0] != spec.height or frame.shape[1] != spec.width:
+        frame = cv2.resize(frame, (spec.width, spec.height))
+    return cv2.remap(frame, map1, map2, cv2.INTER_LINEAR)
+
+
+class _OpenCVCamera:
+    """Background OpenCV capture with in-adapter distortion correction."""
+
+    def __init__(self, spec: _CameraSpec) -> None:
+        self._spec = spec
+        self._cv2: Any = None
+        self._cap: Any = None
+        self._thread: Optional[threading.Thread] = None
+        self._stop_event = threading.Event()
+        self._frame_lock = threading.Lock()
+        self._latest_frame: Optional[np.ndarray] = None
+        self._latest_timestamp = 0.0
+        self._running = False
+        self._last_error_log = 0.0
+        self._map1: Any = None
+        self._map2: Any = None
+
+    def start(self) -> None:
+        if self._running:
+            return
+        cv2 = _load_cv2()
+        source = _resolve_camera_source(self._spec.source, self._spec.serial, self._spec.name)
+        cap = cv2.VideoCapture(source)
+        if not cap.isOpened():
+            try:
+                cap.release()
+            except Exception:
+                logger.debug("camera release after open failure raised", exc_info=True)
+            raise RuntimeError(
+                f"failed to open camera {self._spec.name!r} "
+                f"(source={source!r}, serial={self._spec.serial!r})"
+            )
+        try:
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self._spec.width))
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self._spec.height))
+            cap.set(cv2.CAP_PROP_FPS, float(self._spec.fps))
+            map1, map2 = _init_rectification_maps(cv2, self._spec)
+        except Exception:
+            try:
+                cap.release()
+            except Exception:
+                logger.debug("camera release after setup failure raised", exc_info=True)
+            raise
+
+        self._cv2 = cv2
+        self._cap = cap
+        self._map1 = map1
+        self._map2 = map2
+        self._stop_event.clear()
+        self._running = True
+        self._thread = threading.Thread(
+            target=self._capture_loop,
+            name=f"JakaCamera-{self._spec.name}",
+            daemon=True,
+        )
+        self._thread.start()
+        logger.info(
+            "jaka_humanoid camera %r started (source=%r, serial=%r, %dx%d@%d, model=%s)",
+            self._spec.name,
+            source,
+            self._spec.serial,
+            self._spec.width,
+            self._spec.height,
+            self._spec.fps,
+            self._spec.model,
+        )
+
+    def stop(self) -> None:
+        self._running = False
+        self._stop_event.set()
+        thread, self._thread = self._thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        cap, self._cap = self._cap, None
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                logger.warning(
+                    "jaka_humanoid camera %r release failed", self._spec.name, exc_info=True
+                )
+        with self._frame_lock:
+            self._latest_frame = None
+            self._latest_timestamp = 0.0
+        self._cv2 = None
+        self._map1 = None
+        self._map2 = None
+
+    def wait_first_frame(self, timeout: float = _CAMERA_FIRST_FRAME_TIMEOUT_S) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._latest_frame is not None:
+                return True
+            if not self._running:
+                return False
+            time.sleep(0.01)
+        return self._latest_frame is not None
+
+    def get_latest_frame(self) -> Optional[np.ndarray]:
+        with self._frame_lock:
+            if self._latest_frame is None:
+                return None
+            return self._latest_frame.copy()
+
+    def get_latest_timestamp(self) -> float:
+        with self._frame_lock:
+            return self._latest_timestamp
+
+    def _capture_loop(self) -> None:
+        cv2 = self._cv2
+        cap = self._cap
+        while self._running and not self._stop_event.is_set():
+            if cap is None:
+                break
+            try:
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    self._log_capture_error("read returned no frame")
+                    time.sleep(0.05)
+                    continue
+                frame = _rectify_frame(cv2, frame, self._spec, self._map1, self._map2)
+            except Exception as exc:
+                self._log_capture_error(str(exc))
+                time.sleep(0.05)
+                continue
+            timestamp = time.monotonic()
+            with self._frame_lock:
+                self._latest_frame = frame
+                self._latest_timestamp = timestamp
+
+    def _log_capture_error(self, detail: str) -> None:
+        now = time.monotonic()
+        if self._last_error_log == 0.0 or now - self._last_error_log >= 5.0:
+            self._last_error_log = now
+            logger.warning(
+                "jaka_humanoid camera %r capture failed (%s); retrying",
+                self._spec.name,
+                detail,
+            )
+
+
+def _mock_camera_frames() -> Dict[str, np.ndarray]:
+    """Deterministic already-rectified frames for the software mock."""
+    frames: Dict[str, np.ndarray] = {}
+    for name, (height, width) in _MOCK_CAMERA_SIZES.items():
+        frame = _mock_frame_cache.get(name)
+        if frame is None or frame.shape[:2] != (height, width):
+            frame = np.empty((height, width, 3), dtype=np.uint8)
+            frame[:] = _MOCK_CAMERA_COLORS[name]
+            _mock_frame_cache[name] = frame
+        frames[name] = frame
+    return frames
+
+
 class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
     """Observation-only adapter for JAKA K1/Kargo humanoid controllers."""
 
@@ -389,6 +738,8 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
         self._ip = str(self._cfg.get("ip") or "").strip()
         if not self._ip:
             raise ValueError("jaka_humanoid requires hardware.config.ip")
+        self._camera_specs = _parse_cameras(self._cfg.get("cameras"))
+        self._cameras: Dict[str, _OpenCVCamera] = {}
         self._robot: Any = None
         self._connected = False
         self._eef_pose_warned = False
@@ -405,23 +756,66 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
             except Exception:
                 logger.debug("JAKA logout after failed login raised", exc_info=True)
             raise RuntimeError(f"JAKA controller login failed: {result!r}")
+        self._eef_pose_warned = False
+        try:
+            self._start_cameras()
+        except Exception:
+            self._stop_cameras()
+            try:
+                robot.logout()
+            except Exception:
+                logger.debug("JAKA logout after camera setup failure raised", exc_info=True)
+            raise
         self._robot = robot
         self._connected = True
-        self._eef_pose_warned = False
         logger.info(
-            "jaka_humanoid connected to %s (observation-only; no power/enable/EDG calls)",
+            "jaka_humanoid connected to %s (observation-only; no power/enable/EDG calls; "
+            "cameras=%s)",
             self._ip,
+            sorted(self._cameras),
         )
 
     def disconnect(self) -> None:
         robot = self._robot
         self._robot = None
         self._connected = False
+        self._stop_cameras()
         if robot is not None:
             try:
                 robot.logout()
             except Exception:
                 logger.warning("JAKA logout failed during disconnect", exc_info=True)
+
+    def _start_cameras(self) -> None:
+        for name, spec in self._camera_specs.items():
+            camera = _OpenCVCamera(spec)
+            self._cameras[name] = camera
+            camera.start()
+            if not camera.wait_first_frame():
+                raise RuntimeError(
+                    f"camera {name!r} produced no frame within {_CAMERA_FIRST_FRAME_TIMEOUT_S:.1f}s"
+                )
+
+    def _stop_cameras(self) -> None:
+        cameras, self._cameras = self._cameras, {}
+        for name, camera in cameras.items():
+            try:
+                camera.stop()
+            except Exception:
+                logger.warning("failed to stop jaka_humanoid camera %r", name, exc_info=True)
+
+    def _capture_camera_frames(self) -> Dict[str, np.ndarray]:
+        frames: Dict[str, np.ndarray] = {}
+        for name, camera in self._cameras.items():
+            frame = camera.get_latest_frame()
+            if frame is None:
+                logger.warning(
+                    "jaka_humanoid camera %r has no frame yet; skipping it in observation",
+                    name,
+                )
+                continue
+            frames[name] = frame
+        return frames
 
     def get_observation(self) -> Mapping[str, Any]:
         if not self._connected or self._robot is None:
@@ -442,6 +836,7 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
                 "names": list(EEF_POSE_NAMES),
                 "pose": eef_poses,
             }
+        observation.update(self._capture_camera_frames())
         return observation
 
     def _read_ext_status(self, robot: Any) -> List[float]:
@@ -519,6 +914,7 @@ class JakaHumanoidMockAdapter(IRobotHardwareAdapter):
                 "names": list(EEF_POSE_NAMES),
                 "pose": [list(p) for p in _MOCK_EEF_POSES],
             },
+            **_mock_camera_frames(),
         }
 
     def send_action(self, command: Mapping[str, Any]) -> None:

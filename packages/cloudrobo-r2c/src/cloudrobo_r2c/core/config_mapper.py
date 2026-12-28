@@ -1305,11 +1305,11 @@ def _validate_extension_element_count(
         # Dynamic / inferred dimension — cannot validate count.
         return
     expected = 1
-    for dim in shape:
-        expected *= dim
-    if expected == 0:
-        # shape=[] means scalar — expect exactly 1 element
-        expected = 1
+    if shape:
+        for dim in shape:
+            expected *= dim
+    # shape=[] means scalar — expect exactly 1 element; an explicit zero
+    # dimension (e.g. shape=[0] for an empty distortion list) expects 0.
     if flat_count != expected:
         message = (
             f"Extension value element count mismatch: "

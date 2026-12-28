@@ -13,6 +13,7 @@ import types
 from pathlib import Path
 from typing import Any, Dict, List
 
+import numpy as np
 import pytest
 import yaml
 
@@ -289,8 +290,193 @@ def test_mock_adapter_returns_static_observation() -> None:
     assert len(observation["joint_states"]["position"]) == 20
     assert len(observation["end_effector_poses"]["pose"]) == 2
     assert all(len(pose) == 7 for pose in observation["end_effector_poses"]["pose"])
+    assert observation["head"].shape == (720, 1280, 3)
+    assert observation["left"].shape == (480, 640, 3)
+    assert observation["right"].shape == (480, 640, 3)
+    assert observation["head"].dtype == np.uint8
     adapter.send_action({"left_joints": [0.0] * 7})
     adapter.disconnect()
+
+
+# ---------------------------------------------------------------------------
+# camera capture / rectification (fake cv2)
+# ---------------------------------------------------------------------------
+
+
+_LEFT_CAMERA_CONFIG: Dict[str, Any] = {
+    "source": 2,
+    "width": 640,
+    "height": 480,
+    "fps": 30,
+    "calibration": {
+        "K": [[393.591583, 0.0, 324.896057], [0.0, 393.027588, 234.528015], [0.0, 0.0, 1.0]],
+        "model": "inverse_brown_conrady",
+        "distortion": [-0.05270296, 0.05535881, 0.00017910, 0.00119864, -0.01840831],
+    },
+}
+
+
+class _FakeCapture:
+    def __init__(self, cv2: "_FakeCv2", source: Any, opened: bool) -> None:
+        self._cv2 = cv2
+        self.source = source
+        self.opened = opened
+        self.released = False
+        self.width = 640
+        self.height = 480
+        self.sets: List[tuple] = []
+        self.reads = 0
+
+    def isOpened(self) -> bool:
+        return self.opened
+
+    def set(self, prop: int, value: float) -> bool:
+        self.sets.append((prop, value))
+        if prop == self._cv2.CAP_PROP_FRAME_WIDTH:
+            self.width = int(value)
+        elif prop == self._cv2.CAP_PROP_FRAME_HEIGHT:
+            self.height = int(value)
+        return True
+
+    def read(self) -> tuple:
+        self.reads += 1
+        if not self.opened or self.released:
+            return False, None
+        frame = np.empty((self.height, self.width, 3), dtype=np.uint8)
+        frame[:] = (10, 20, 30)
+        return True, frame
+
+    def release(self) -> None:
+        self.released = True
+        self.opened = False
+
+
+class _FakeCv2:
+    CAP_PROP_FRAME_WIDTH = 3
+    CAP_PROP_FRAME_HEIGHT = 4
+    CAP_PROP_FPS = 5
+    CV_16SC2 = 11
+    INTER_LINEAR = 1
+
+    def __init__(self, fail_after: int | None = None) -> None:
+        self.fail_after = fail_after
+        self.instances: List[_FakeCapture] = []
+        self.map_calls: List[tuple] = []
+        self.remap_calls: List[tuple] = []
+        self.resize_calls: List[tuple] = []
+
+    def VideoCapture(self, source: Any) -> _FakeCapture:
+        opened = self.fail_after is None or len(self.instances) < self.fail_after
+        capture = _FakeCapture(self, source, opened)
+        self.instances.append(capture)
+        return capture
+
+    def initUndistortRectifyMap(self, k, d, r, p, size, typ):
+        self.map_calls.append((np.array(k), np.array(d), tuple(size), typ))
+        return ("map1", "map2")
+
+    def remap(self, frame, map1, map2, interp):
+        self.remap_calls.append((map1, map2, interp, frame.shape))
+        out = frame.copy()
+        out[0, 0] = (1, 2, 3)
+        return out
+
+    def resize(self, frame, size):
+        self.resize_calls.append(tuple(size))
+        return frame
+
+
+def test_connect_starts_cameras_and_publishes_rectified_frame(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_cv2 = _FakeCv2()
+    monkeypatch.setattr(jha, "_load_cv2", lambda: fake_cv2)
+    adapter = jha.JakaHumanoidHardwareAdapter(
+        {"ip": "10.0.0.2", "cameras": {"left": _LEFT_CAMERA_CONFIG}}
+    )
+    adapter.connect()
+    try:
+        observation = adapter.get_observation()
+        assert observation["left"].shape == (480, 640, 3)
+        # remap() wrote (1, 2, 3), proving the rectified frame is published.
+        assert observation["left"][0, 0].tolist() == [1, 2, 3]
+        assert len(fake_cv2.instances) == 1
+        capture = fake_cv2.instances[0]
+        assert capture.source == 2
+        assert (fake_cv2.CAP_PROP_FRAME_WIDTH, 640.0) in capture.sets
+        assert (fake_cv2.CAP_PROP_FRAME_HEIGHT, 480.0) in capture.sets
+        assert (fake_cv2.CAP_PROP_FPS, 30.0) in capture.sets
+        assert fake_cv2.resize_calls == []
+        assert len(fake_cv2.map_calls) == 1
+        k, d, size, typ = fake_cv2.map_calls[0]
+        assert k == pytest.approx(np.asarray(_LEFT_CAMERA_CONFIG["calibration"]["K"]))
+        assert d == pytest.approx(np.asarray(_LEFT_CAMERA_CONFIG["calibration"]["distortion"]))
+        assert size == (640, 480)
+        assert typ == fake_cv2.CV_16SC2
+        assert fake_cv2.remap_calls
+        assert _FakeRC.instances[-1].calls[0] == "login"
+        assert not any(call in FORBIDDEN_CONTROL_CALLS for call in _FakeRC.instances[-1].calls)
+    finally:
+        adapter.disconnect()
+    capture = fake_cv2.instances[0]
+    assert capture.released
+    assert adapter._cameras == {}
+    assert _FakeRC.instances[-1].calls[-1] == "logout"
+
+
+def test_camera_open_failure_cleans_up_cameras_and_logs_out(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_cv2 = _FakeCv2(fail_after=1)
+    monkeypatch.setattr(jha, "_load_cv2", lambda: fake_cv2)
+    adapter = jha.JakaHumanoidHardwareAdapter(
+        {
+            "ip": "10.0.0.2",
+            "cameras": {
+                "head": dict(_LEFT_CAMERA_CONFIG, source=0),
+                "left": dict(_LEFT_CAMERA_CONFIG, source=1),
+            },
+        }
+    )
+    with pytest.raises(RuntimeError, match="failed to open camera 'left'"):
+        adapter.connect()
+    assert not adapter._connected
+    assert adapter._robot is None
+    assert adapter._cameras == {}
+    assert _FakeRC.instances[-1].calls == ["login", "logout"]
+    assert len(fake_cv2.instances) == 2
+    assert all(capture.released for capture in fake_cv2.instances)
+
+
+def test_capture_retries_after_camera_read_failure(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _RetryCv2(_FakeCv2):
+        def VideoCapture(self, source: Any) -> _FakeCapture:
+            capture = super().VideoCapture(source)
+            original_read = capture.read
+            state = {"failed_once": False}
+
+            def read() -> tuple:
+                if not state["failed_once"]:
+                    state["failed_once"] = True
+                    return False, None
+                return original_read()
+
+            capture.read = read  # type: ignore[method-assign]
+            return capture
+
+    fake_cv2 = _RetryCv2()
+    monkeypatch.setattr(jha, "_load_cv2", lambda: fake_cv2)
+    adapter = jha.JakaHumanoidHardwareAdapter(
+        {"ip": "10.0.0.2", "cameras": {"left": _LEFT_CAMERA_CONFIG}}
+    )
+    adapter.connect()
+    try:
+        assert adapter.get_observation()["left"].shape == (480, 640, 3)
+        assert fake_cv2.instances[0].reads >= 2
+    finally:
+        adapter.disconnect()
 
 
 # ---------------------------------------------------------------------------

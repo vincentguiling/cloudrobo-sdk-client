@@ -3,10 +3,12 @@
 按 `SDK V2.3.4_DUAL`（K1-SDK）接入 JAKA K1 / Kargo 人形机器人，参考
 `examples/lingloong` 的三方 out-of-tree 适配器模式（entry-points 注册）。
 
-**接入范围仅限观测**：不接入告警、事件、`state/current` 状态上报、相机、
-夹爪、导航或动作。适配器 `connect()` 只做 SDK `login()`，不下发
-`power_on` / `enable_robot` / `servo_move_enable` / `edg_init` 等任何
-控制命令；`send_action()` 收到动作只记录 warning 并忽略。
+**接入范围仅限观测**：不接入告警、事件、`state/current` 状态上报、夹爪、
+导航或动作。相机在观测范围内：适配器用 OpenCV 采集三路相机，并在上传前
+按配置的内参 `K` / 畸变参数 `D` 完成去畸变；上行元数据固定写
+`model="already_rectified"`、`distortion=[]`。适配器 `connect()` 只做
+SDK `login()`，不下发 `power_on` / `enable_robot` / `servo_move_enable` /
+`edg_init` 等任何控制命令；`send_action()` 收到动作只记录 warning 并忽略。
 
 | entry point | 说明 |
 |---|---|
@@ -21,9 +23,11 @@
 | `joint_states.position` | 双臂关节 `get_robot_joint_position()`（rad）；外部轴来自 `get_ext_status(-1)`：`body_j1` 为 ext0（mm→m），`body_j2..j4` 与头部轴为 deg→rad |
 | `end_effector_poses.names` | `["left_ee", "right_ee"]` |
 | `end_effector_poses.pose` | 7 维 `[x, y, z, qx, qy, qz, qw]`（m）；由 `kine_forward(robot_id, joints)` 的 mm/rpy 转换；控制器不响应 FK 时**自动省略该项**，关节观测照常上报 |
+| `head` / `left` / `right` | 三路 BGR 帧（头部 1280×720、腕部 640×480），已在适配器内去畸变；映射为 `images.color.front` / `left_wrist` / `right_wrist` JPEG |
+| `extensions.intrinsics_cam_*` | 三路标定元数据：`_K`、`_hw`、`_model="already_rectified"`、`_distortion=[]`（`FLOAT64, shape [0]`）、`_provenance` |
 
 不发布 `joint_states.velocity` / `torque`（SDK V2.3.4_DUAL 未提供对应的只读
-关节反馈），不发布图像、夹爪、底盘、导航或 session 状态流。
+关节反馈），不发布夹爪、底盘、导航或 session 状态流。
 
 ## 0. 前置准备
 
@@ -69,24 +73,26 @@ python -m cloudrobo_r2c.cloudroboclient \
 
 **Mock 联调（无 SDK/无控制器）**：把 `--robot-config` 换成
 `examples/jaka_humanoid/config/robot_mock_config.yaml`；输出固定 20 关节
-（14 臂 + 4 身体 + 2 头）+ 2 个末端位姿，用于验证 entry point、schema、
-观测 mapping 与上行链路。
+（14 臂 + 4 身体 + 2 头）+ 2 个末端位姿 + 三路合成相机帧，用于验证
+entry point、schema、观测 mapping、相机编码与上行链路。
 
 ## 2. 联调验证
 
 ```bash
-# 终端 2：订阅观测，确认关节名/位置（K1 为 20 关节，Kargo 为 18）与可选末端位姿
+# 终端 2：订阅观测，确认关节名/位置（K1 为 20 关节，Kargo 为 18）、
+# 可选末端位姿、三路相机图像与 intrinsics_cam_* 元数据
 python examples/observation_subscriber.py
 
-# 不依赖 entry point 安装的单元测试（fake jkrc + mock + YAML/translator）
+# 不依赖 entry point 安装的单元测试
 cd packages/cloudrobo-r2c
-pytest tests/test_jaka_humanoid_adapter.py -q
+pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -q
 ```
 
 推荐顺序：
 
-1. 先跑 mock 配置 + 观测订阅，确认关节名顺序、单位与上行字段
-2. 真机：确认控制器 IP / SDK 路径，只做 login 后读取观测，日志核对关节数值
+1. 先跑 mock 配置 + 观测订阅，确认关节名顺序、单位、上行字段与三路图像
+2. 真机：确认控制器 IP / SDK 路径与相机设备节点，只做 login 后读取观测，
+   日志核对关节数值、相机型号与画面去畸变效果
 3. 现场有人值守急停；本配置没有上使能/动作路径，不要把它用于任何动作闭环
 
 ## 3. 配置要点
@@ -94,6 +100,18 @@ pytest tests/test_jaka_humanoid_adapter.py -q
 - `runtime.dry_run: true` 固定开启，`keyboard_control.enabled: false`。
 - 不配置 `hardware.topics`（因此不产生 `state/current`）、`camera_streaming`、
   `teleop_to_device` 或告警/事件规则。
+- `hardware.config.cameras` 声明三路相机的 `serial`、输出 `width`/`height`、
+  `fps` 和 `calibration.K` / `calibration.model` / `calibration.distortion`。
+  `serial` 在 Linux 下匹配 `/dev/v4l/by-id/*<serial>*`；Windows 现场需为每路
+  增加 `source: <OpenCV 设备号或路径>`（如 0/1/2）。
+- 去畸变在适配器内完成（`cv2.initUndistortRectifyMap` + `cv2.remap`），
+  上行元数据的 `K`/`hw` 与 `hardware.config.cameras` 一致，`model` 固定为
+  `already_rectified`、`distortion` 固定为空数组；配置文件中的两处标定由
+  单元测试校验一致性，修改标定时需同步修改并更新 `robot_mock_config.yaml`。
+- 相机需安装 OpenCV（core 的 `client` extra 已包含
+  `opencv-python-headless`）。`cameras` 为空时适配器不启动相机；配置了相机
+  但打开失败或 3 秒内无首帧时，`connect()` 会报错并清理已启动的相机与 SDK
+  会话。
 - `r2c_to_device.mappings` 必须至少一条（schema 要求），配置中使用不存在
   的 `extensions.jaka_humanoid_no_actions` 源字段，实际不会生成任何动作；
   即使动作到达，`send_action()` 也只记录 warning。
@@ -111,3 +129,10 @@ pytest tests/test_jaka_humanoid_adapter.py -q
   `BODY_JOINT_NAMES` / `HEAD_JOINT_NAMES` / `EXT_AXIS_SCALES`。
 - 未在真机上验证 SDK 绑定/IP 连接、`get_ext_status` 的 `pos_fdb` 字段形态或
   `kine_forward` 的实际返回布局；mock 与 fake SDK 测试覆盖的是解析/协议逻辑。
+- 相机链路未在工位 2 真机验证（当前环境无现场相机）：去畸变、JPEG 编码和
+  `already_rectified` 元数据由真实 OpenCV 与 fake VideoCapture 单测覆盖；
+  三路图像为异步取最新帧，未做多相机硬件同步。Windows 上串口号不能自动
+  映射到 UVC 设备，必须配置 `source`；Linux 才按 `/dev/v4l/by-id` 匹配。
+- 畸变模型支持 `rational_polynomial`（8 系数）、`inverse_brown_conrady` /
+  `brown_conrady` / `plumb_bob`（4/5/8 系数）；模型不匹配或参数长度不符会在
+  配置加载时直接报错。标定为静态配置，不支持运行时更新。

@@ -1,7 +1,7 @@
 # 节卡（JAKA）人形机器人 K1/Kargo 真机 R2C 配置（cloudroboclient 统一入口）
 #
 # 接入范围：只接入【观测】，不接入告警、事件、state/current 状态上报、
-# 相机、夹爪、导航或动作。适配器 connect() 只做 SDK login，不下发任何
+# 夹爪、导航或动作。适配器 connect() 只做 SDK login，不下发任何
 # power_on / enable / servo / EDG 命令；也不请求控制器状态流。
 #
 # 观测内容：
@@ -12,6 +12,11 @@
 #   位置单位 m / rad
 # - end_effector_poses：left_ee / right_ee，7 维 [x,y,z,qx,qy,qz,qw]（m）
 #   若控制器不响应 kine_forward，这一项自动省略，joint_states 仍正常上报。
+# - 相机图像：head / left / right 三路 BGR 帧，由适配器用 OpenCV 采集并在
+#   上传前按下方 K/D 完成去畸变。上行元数据固定写
+#   model=already_rectified、distortion=[]；原始 K/D 只保留在本配置中。
+#   `serial` 在 Linux 下用于匹配 /dev/v4l/by-id；Windows 现场请为每路增加
+#   `source: <OpenCV 设备号或路径>`（例如 0/1/2）。
 #
 # 安全提示：本适配器为纯观测，收到动作只记录 warning、永不执行。
 # 现场仍需有人值守急停；不要用本配置配合任何动作闭环。
@@ -40,6 +45,43 @@ hardware:
     # SDK V2.3.4_DUAL 交付根目录；其下 lib/<arch>/python3/jkrc*.so 被懒加载。
     sdk_root: "D:/CloudRobo/cloudrobo-sdk-client/SDK V2.3.4_DUAL"
     ip: "192.168.1.101"              # 现场按实际控制器 IP 修改
+    # 工位 2 相机标定（2026-12-28 现场提供）。width/height 是去畸变输出尺寸，
+    # 输入帧尺寸不同会先缩放；K/D 同时用于下方 already_rectified 元数据。
+    cameras:
+      head:
+        serial: "CPAMC5200V2"
+        width: 1280
+        height: 720
+        fps: 30
+        calibration:
+          K: [[607.947632, 0.0, 642.557617],
+              [0.0, 607.988831, 368.331146],
+              [0.0, 0.0, 1.0]]
+          model: "rational_polynomial"
+          distortion: [-0.97617090, 0.41426277, -0.00063420, -0.00011006,
+                       -0.04049711, -0.96010882, 0.39113057, -0.03142101]
+      left:
+        serial: "260322274263"
+        width: 640
+        height: 480
+        fps: 30
+        calibration:
+          K: [[393.591583, 0.0, 324.896057],
+              [0.0, 393.027588, 234.528015],
+              [0.0, 0.0, 1.0]]
+          model: "inverse_brown_conrady"
+          distortion: [-0.05270296, 0.05535881, 0.00017910, 0.00119864, -0.01840831]
+      right:
+        serial: "260322275926"
+        width: 640
+        height: 480
+        fps: 30
+        calibration:
+          K: [[393.057495, 0.0, 319.840363],
+              [0.0, 392.535309, 231.808304],
+              [0.0, 0.0, 1.0]]
+          model: "inverse_brown_conrady"
+          distortion: [-0.05574048, 0.06249798, 0.00004841, 0.00047608, -0.02152999]
 
 translator:
   type: "configurable"
@@ -59,6 +101,87 @@ device_to_r2c:
       required: false
     - target_key: "end_effector_poses.pose"
       source_path: "end_effector_poses.pose"
+      required: false
+
+    # ── 相机标定元数据（图像已在适配器内去畸变）─────────────────────
+    # K/hw 为去畸变后的输出内参和尺寸；model 固定 already_rectified，
+    # distortion 固定为空数组（shape [0]）。K/D 必须与 hardware.config.cameras
+    # 保持一致（tests/test_jaka_humanoid_cameras.py 校验）。
+    - target_key: "extensions.intrinsics_cam_high_K"
+      source_value: [[607.947632, 0.0, 642.557617], [0.0, 607.988831, 368.331146], [0.0, 0.0, 1.0]]
+      extension: { dtype: FLOAT64, shape: [3, 3] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_high_hw"
+      source_value: [720, 1280]
+      extension: { dtype: INT32, shape: [2] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_high_model"
+      source_value: "already_rectified"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_high_distortion"
+      source_value: []
+      extension: { dtype: FLOAT64, shape: [0] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_high_provenance"
+      source_value: "jaka_humanoid station 2 head CPAMC5200V2; rectified in adapter"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+
+    - target_key: "extensions.intrinsics_cam_left_wrist_K"
+      source_value: [[393.591583, 0.0, 324.896057], [0.0, 393.027588, 234.528015], [0.0, 0.0, 1.0]]
+      extension: { dtype: FLOAT64, shape: [3, 3] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_left_wrist_hw"
+      source_value: [480, 640]
+      extension: { dtype: INT32, shape: [2] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_left_wrist_model"
+      source_value: "already_rectified"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_left_wrist_distortion"
+      source_value: []
+      extension: { dtype: FLOAT64, shape: [0] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_left_wrist_provenance"
+      source_value: "jaka_humanoid station 2 left wrist 260322274263; rectified in adapter"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+
+    - target_key: "extensions.intrinsics_cam_right_wrist_K"
+      source_value: [[393.057495, 0.0, 319.840363], [0.0, 392.535309, 231.808304], [0.0, 0.0, 1.0]]
+      extension: { dtype: FLOAT64, shape: [3, 3] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_right_wrist_hw"
+      source_value: [480, 640]
+      extension: { dtype: INT32, shape: [2] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_right_wrist_model"
+      source_value: "already_rectified"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_right_wrist_distortion"
+      source_value: []
+      extension: { dtype: FLOAT64, shape: [0] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_right_wrist_provenance"
+      source_value: "jaka_humanoid station 2 right wrist 260322275926; rectified in adapter"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+
+    # ── 相机图像（BGR ndarray → JPEG；无帧时该通道跳过）──────────────
+    - target_key: "images.color.front"
+      source_path: "head"
+      transforms: ndarray_to_jpeg
+      required: false
+    - target_key: "images.color.left_wrist"
+      source_path: "left"
+      transforms: ndarray_to_jpeg
+      required: false
+    - target_key: "images.color.right_wrist"
+      source_path: "right"
+      transforms: ndarray_to_jpeg
       required: false
 
 # ── 下行：仅保留 schema 要求的映射，实际不驱动任何设备 ────────────────
