@@ -1,7 +1,7 @@
 # 节卡（JAKA）人形机器人 R2C 接入启动指南（纯观测）
 
 按 `SDK V2.3.4_DUAL`（K1-SDK）接入 JAKA K1 / Kargo 人形机器人，参考
-`examples/linglong` 的三方 out-of-tree 适配器模式（entry-points 注册）。
+`examples/lingloong` 的三方 out-of-tree 适配器模式（entry-points 注册）。
 
 **接入范围仅限观测**：不接入告警、事件、`state/current` 状态上报、相机、
 夹爪、导航或动作。适配器 `connect()` 只做 SDK `login()`，不下发
