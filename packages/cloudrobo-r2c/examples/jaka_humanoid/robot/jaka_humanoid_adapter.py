@@ -6,15 +6,18 @@ entered lazily when the first downstream action arrives.  The observation
 getters used at connect and per observation are:
 
 * ``get_robot_joint_position()`` — left/right 6- or 7-DoF arm joint positions (rad).
-  The Python binding truncates K1's 7th joint; when it reports fewer than 7
-  joints, the adapter reads the same logged-in handle through the SDK's C API
+  When the Python binding reports fewer than 7 joints, the adapter reads the
+  same logged-in handle through the SDK's C API
   ``get_robot_joint_position(JKHD*, DualJointValue*)`` to recover all 7+7.
 * ``get_ext_status(-1)`` — K1 humanoid's 6 external axes (4 body + 2 head) or
   Kargo's 4 body axes (``pos_fdb``); body axis 0 is converted from mm to m,
   the remaining axes from deg to rad
-* ``kine_forward(robot_id, joints)`` — optional left/right TCP poses used to
-  populate ``end_effector_poses`` as 7-D poses in metres/quaternion.  If the
-  controller does not answer FK, the joint observation is still published.
+* ``kine_forward_with_robot(JKHD*, robot_id, JointValue*, CartesianPose*)`` —
+  left/right TCP poses used to populate ``end_effector_poses`` as 7-D poses in
+  metres/quaternion.  The Python ``kine_forward`` binding accepts only 6-D
+  joints, so the adapter calls the C API through the already logged-in handle
+  (with a Python fallback for 6-DoF controllers).  If the controller does not
+  answer FK, the joint observation is still published.
 * HL (慧灵) gripper opening feedback over Modbus-RTU serial.  The feedback
   poller reads ``ready`` (register 0x0040) and opening (float at 0x0042,
   0..80 mm → 0..1); downstream ``left_gripper``/``right_gripper`` actions write
@@ -496,6 +499,18 @@ class _CDualJointValue(ctypes.Structure):
     ]
 
 
+class _CCartesianTran(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("z", ctypes.c_double)]
+
+
+class _CRpy(ctypes.Structure):
+    _fields_ = [("rx", ctypes.c_double), ("ry", ctypes.c_double), ("rz", ctypes.c_double)]
+
+
+class _CCartesianPose(ctypes.Structure):
+    _fields_ = [("tran", _CCartesianTran), ("rpy", _CRpy)]
+
+
 def _resolve_jaka_shared_library(sdk_root: str) -> Optional[Path]:
     """Locate the C shared library that accompanies jkrc for this platform."""
     if not sdk_root:
@@ -515,12 +530,12 @@ def _resolve_jaka_shared_library(sdk_root: str) -> Optional[Path]:
 
 
 class _JakaDualJointReader:
-    """Read-only 7+7 joint feedback through the SDK's C API.
+    """Read-only joint and FK feedback through the SDK's C API.
 
-    The Python binding exposes only six values per arm on some K1 builds.  The
-    C entry point returns the full ``DualJointValue`` for the *already logged
-    in* handle, so this reader never creates a second connection and never
-    calls any control API.
+    The Python binding reports fewer than seven values per arm on some builds,
+    and its ``kine_forward`` accepts only six joints.  The C entry points use
+    the *already logged in* handle, so this reader never creates a second
+    connection and never calls any control API.
     """
 
     def __init__(self, sdk_root: str) -> None:
@@ -537,16 +552,25 @@ class _JakaDualJointReader:
             self._lib = ctypes.CDLL(self._library_path)
         self._fn = self._lib.get_robot_joint_position
         self._fn.argtypes = [
-            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_void_p,
             ctypes.POINTER(_CDualJointValue),
         ]
         self._fn.restype = ctypes.c_int
+        self._fk_fn = getattr(self._lib, "kine_forward_with_robot", None)
+        if self._fk_fn is not None:
+            self._fk_fn.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.POINTER(_CJointValue),
+                ctypes.POINTER(_CCartesianPose),
+            ]
+            self._fk_fn.restype = ctypes.c_int
 
     def read(self, handle: int) -> Tuple[List[float], List[float]]:
         if not isinstance(handle, int) or handle < 0:
             raise RuntimeError(f"invalid JAKA control handle: {handle!r}")
         dual = _CDualJointValue()
-        ret = self._fn(ctypes.byref(ctypes.c_int(handle)), ctypes.byref(dual))
+        ret = self._fn(ctypes.c_void_p(handle), ctypes.byref(dual))
         if ret != 0:
             raise RuntimeError(f"JAKA C API get_robot_joint_position failed: ret={ret}")
         left = [float(v) for v in dual.left_joint_pos.jVal]
@@ -554,6 +578,43 @@ class _JakaDualJointReader:
         if not all(math.isfinite(v) for v in left + right):
             raise RuntimeError("JAKA C API get_robot_joint_position returned non-finite joints")
         return left, right
+
+    def forward_kinematics(
+        self, handle: int, robot_id: int, joints: Sequence[float]
+    ) -> List[float]:
+        """Return ``[x_mm, y_mm, z_mm, rx_rad, ry_rad, rz_rad]`` for one arm."""
+        if not isinstance(handle, int) or handle < 0:
+            raise RuntimeError(f"invalid JAKA control handle: {handle!r}")
+        if self._fk_fn is None:
+            raise RuntimeError("jakaAPI shared library has no kine_forward_with_robot symbol")
+        values = list(joints)
+        if len(values) not in ARM_JOINT_COUNTS:
+            raise RuntimeError(f"JAKA FK expected 6 or 7 joints, got {len(values)}")
+        joint = _CJointValue()
+        for index, value in enumerate(values):
+            joint.jVal[index] = float(value)
+        pose = _CCartesianPose()
+        ret = self._fk_fn(
+            ctypes.c_void_p(handle),
+            int(robot_id),
+            ctypes.byref(joint),
+            ctypes.byref(pose),
+        )
+        if ret != 0:
+            raise RuntimeError(
+                f"JAKA C API kine_forward_with_robot(robot_id={robot_id}) failed: ret={ret}"
+            )
+        result = [
+            float(pose.tran.x),
+            float(pose.tran.y),
+            float(pose.tran.z),
+            float(pose.rpy.rx),
+            float(pose.rpy.ry),
+            float(pose.rpy.rz),
+        ]
+        if not all(math.isfinite(v) for v in result):
+            raise RuntimeError("JAKA C API kine_forward_with_robot returned a non-finite pose")
+        return result
 
 
 # ── camera observation (OpenCV capture + local undistortion) ─────────────
@@ -1969,24 +2030,29 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
             observation["camera_intrinsics"] = _camera_intrinsics_from_specs(self._camera_specs)
         return observation
 
-    def _read_arm_joints(self, robot: Any) -> Tuple[List[float], List[float]]:
-        left, right = _parse_dual_joint_result(robot.get_robot_joint_position())
-        if len(left) == N_ARM_JOINTS and len(right) == N_ARM_JOINTS:
-            return left, right
+    def _ensure_c_reader(self, *, warn: bool) -> Optional[_JakaDualJointReader]:
         if not self._dual_joint_reader_attempted:
             self._dual_joint_reader_attempted = True
             try:
                 self._dual_joint_reader = _JakaDualJointReader(self._sdk_root)
             except Exception as exc:
                 self._dual_joint_reader = None
-                self._warn_dual_joint_once(exc)
-        if self._dual_joint_reader is not None:
+                if warn:
+                    self._warn_dual_joint_once(exc)
+        return self._dual_joint_reader
+
+    def _read_arm_joints(self, robot: Any) -> Tuple[List[float], List[float]]:
+        left, right = _parse_dual_joint_result(robot.get_robot_joint_position())
+        if len(left) == N_ARM_JOINTS and len(right) == N_ARM_JOINTS:
+            return left, right
+        reader = self._ensure_c_reader(warn=True)
+        if reader is not None:
             handle = getattr(robot, "handle", None)
             if not isinstance(handle, int):
                 self._warn_dual_joint_once(RuntimeError("SDK robot object has no integer handle"))
                 return left, right
             try:
-                c_left, c_right = self._dual_joint_reader.read(handle)
+                c_left, c_right = reader.read(handle)
             except Exception as exc:
                 self._warn_dual_joint_once(exc)
             else:
@@ -2019,16 +2085,31 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
         self, robot: Any, left: Sequence[float], right: Sequence[float]
     ) -> Optional[List[List[float]]]:
         poses: List[List[float]] = []
+        reader = self._ensure_c_reader(warn=False)
+        handle = getattr(robot, "handle", None)
         for robot_id, joints in ((0, left), (1, right)):
-            try:
+            pose: Optional[List[float]] = None
+            if (
+                reader is not None
+                and hasattr(reader, "forward_kinematics")
+                and isinstance(handle, int)
+                and handle >= 0
+            ):
                 try:
-                    result = robot.kine_forward(robot_id, list(joints))
-                except TypeError:
-                    result = robot.kine_forward(list(joints))
-                pose = _parse_tcp_pose_result(result)
-            except Exception as exc:
-                self._warn_eef_once(exc)
-                return None
+                    raw_pose = reader.forward_kinematics(handle, robot_id, list(joints))
+                    pose = _parse_tcp_pose_result((0, raw_pose))
+                except Exception:
+                    pose = None
+            if pose is None:
+                try:
+                    try:
+                        result = robot.kine_forward(robot_id, list(joints))
+                    except TypeError:
+                        result = robot.kine_forward(list(joints))
+                    pose = _parse_tcp_pose_result(result)
+                except Exception as exc:
+                    self._warn_eef_once(exc)
+                    return None
             if pose is None:
                 self._warn_eef_once(RuntimeError("kine_forward returned no valid pose"))
                 return None

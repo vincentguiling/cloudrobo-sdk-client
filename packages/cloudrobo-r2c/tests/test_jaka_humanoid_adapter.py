@@ -336,6 +336,93 @@ def test_real_observation_formats_joints_ext_axes_and_eef_pose(_fake_sdk) -> Non
     assert not any(call in FORBIDDEN_CONTROL_CALLS for call in rc.calls)
 
 
+def test_c_api_forward_kinematics_used_for_seven_joint_arms(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Python kine_forward rejects 7-D joints; C API must provide FK."""
+    fk_calls: List[tuple] = []
+
+    class _FakeCFkReader:
+        def __init__(self, sdk_root: str) -> None:
+            pass
+
+        def read(self, handle: int) -> tuple:
+            raise AssertionError("C joint reader must not be needed for 7+7 arms")
+
+        def forward_kinematics(self, handle: int, robot_id: int, joints: List[float]) -> list:
+            fk_calls.append((handle, robot_id, list(joints)))
+            x = 100.0 * (robot_id + 1)
+            return [x, -200.0, 300.0, 0.0, 0.0, 0.0]
+
+    monkeypatch.setattr(jha, "_JakaDualJointReader", _FakeCFkReader)
+    adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2", "sdk_root": "SDKROOT"})
+    adapter.connect()
+    observation = adapter.get_observation()
+
+    eef = observation["end_effector_poses"]
+    assert eef["names"] == ["left_ee", "right_ee"]
+    assert eef["pose"][0] == pytest.approx([0.1, -0.2, 0.3, 0.0, 0.0, 0.0, 1.0])
+    assert eef["pose"][1] == pytest.approx([0.2, -0.2, 0.3, 0.0, 0.0, 0.0, 1.0])
+    assert fk_calls == [
+        (17, 0, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]),
+        (17, 1, [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6, -0.7]),
+    ]
+    rc = _FakeRC.instances[-1]
+    assert "kine_forward" not in rc.calls
+
+
+def test_jaka_c_reader_passes_handle_pointer_and_reads_fk(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: List[tuple] = []
+
+    class _FakeFn:
+        def __init__(self, impl: Any) -> None:
+            self.impl = impl
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args: Any) -> Any:
+            return self.impl(*args)
+
+    def get_joints(handle: Any, dual_ptr: Any) -> int:
+        calls.append(("joints", handle.value))
+        dual = dual_ptr._obj
+        dual.left_joint_pos.jVal[:] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+        dual.right_joint_pos.jVal[:] = [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6, -0.7]
+        return 0
+
+    def kine(handle: Any, robot_id: int, joint_ptr: Any, pose_ptr: Any) -> int:
+        calls.append(("fk", handle.value, robot_id, list(joint_ptr._obj.jVal)))
+        pose = pose_ptr._obj
+        pose.tran.x = 100.0
+        pose.tran.y = -200.0
+        pose.tran.z = 300.0
+        pose.rpy.rx = 0.1
+        pose.rpy.ry = 0.2
+        pose.rpy.rz = 0.3
+        return 0
+
+    class _FakeLib:
+        get_robot_joint_position = _FakeFn(get_joints)
+        kine_forward_with_robot = _FakeFn(kine)
+
+    monkeypatch.setattr(jha, "_resolve_jaka_shared_library", lambda root: Path("dummy.so"))
+    monkeypatch.setattr(jha.ctypes, "WinDLL", lambda path: _FakeLib(), raising=False)
+    monkeypatch.setattr(jha.ctypes, "CDLL", lambda path: _FakeLib(), raising=False)
+    if hasattr(jha.os, "add_dll_directory"):
+        monkeypatch.setattr(jha.os, "add_dll_directory", lambda path: None)
+
+    reader = jha._JakaDualJointReader("SDKROOT")
+    left, right = reader.read(17)
+    assert left == pytest.approx([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7])
+    assert right == pytest.approx([-0.1, -0.2, -0.3, -0.4, -0.5, -0.6, -0.7])
+    pose = reader.forward_kinematics(17, 1, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7])
+    assert pose == pytest.approx([100.0, -200.0, 300.0, 0.1, 0.2, 0.3])
+    assert calls == [
+        ("joints", 17),
+        ("fk", 17, 1, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]),
+    ]
+
+
 def test_fk_failure_keeps_joint_and_ext_observation(_fake_sdk) -> None:
     _FakeRC.fk_error = RuntimeError("FK unavailable")
     adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2"})

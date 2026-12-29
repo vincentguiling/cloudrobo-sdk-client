@@ -25,7 +25,7 @@
 | `joint_states.names` | 双臂每侧 6 或 7 关节（按 `get_robot_joint_position()` 返回长度动态命名 `left_arm_j1..` / `right_arm_j1..`）+ 外部轴：`body_j1..j4` 及可选 `head_j1..j2`（4~6 轴） |
 | `joint_states.position` | 双臂关节 `get_robot_joint_position()`（rad）；外部轴来自 `get_ext_status(-1)`：`body_j1` 为 ext0（mm→m），`body_j2..j4` 与头部轴为 deg→rad |
 | `end_effector_poses.names` | `["left_ee", "right_ee"]` |
-| `end_effector_poses.pose` | 7 维 `[x, y, z, qx, qy, qz, qw]`（m）；由 `kine_forward(robot_id, joints)` 的 mm/rpy 转换；控制器不响应 FK 时**自动省略该项**，关节观测照常上报 |
+| `end_effector_poses.pose` | 7 维 `[x, y, z, qx, qy, qz, qw]`（m）；由 C API `kine_forward_with_robot(JKHD*, robot_id, JointValue*, CartesianPose*)` 的 mm/rpy 转换（6 轴控制器可回退 Python `kine_forward`）；控制器不响应 FK 时**自动省略该项**，关节观测照常上报 |
 | `end_effector_states.names` | 可选的 `left_gripper` / `right_gripper`（只包含 `grippers` 中启用且读到有效值的夹爪） |
 | `end_effector_states.position` | 慧灵夹爪归一化开度 `0~1`（0 闭合，1 全开）；反馈来自 Modbus-RTU 寄存器 `0x0040` ready 与 `0x0042` 开度（mm/80） |
 | `head` / `left` / `right` | 三路 BGR 帧（头部 1280×720、腕部 640×480），已在适配器内去畸变；映射为 `images.color.front` / `left_wrist` / `right_wrist` JPEG |
@@ -146,16 +146,19 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
 
 - 位姿 `rpy → quaternion` 采用仓库约定的 ZYX 公式（与 agibot 适配器一致）；
   如现场 `kine_forward` 的 RPY 约定不同，需要在 `_rpy_to_quaternion` 调整。
-- `kine_forward` 依赖控制器支持；若返回非 0 或超时，第一帧会告警一次，之后
-  每帧仍尝试调用以支持控制器恢复后自动带上末端位姿；期间只发关节观测。
-- 适配器按 `get_robot_joint_position()` 返回长度支持每臂 6 或 7 关节（现场 Kargo
-  实测为 6+6），按 `get_ext_status(-1)` 返回的轴数上报 4~6 个外部轴（4 个身体轴，
-  第 5/6 个为头部轴）；两侧关节数不一致或少于 4 个外部轴时会报错，轴类型未按
-  `body_j1` 直线、其余旋转配置时，需要按现场控制器配置调整
+- 末端位姿优先通过 C API `kine_forward_with_robot` 读取，因为 Python 绑定
+  `kine_forward` 只接受 6 维关节；C API 不可用时才回退 Python 绑定。若 FK
+  返回非 0 或超时，第一帧会告警一次，之后每帧仍尝试调用以支持控制器恢复后
+  自动带上末端位姿；期间只发关节观测。
+- 适配器按 `get_robot_joint_position()` 返回长度支持每臂 6 或 7 关节；工位 2
+  现场实测为 7+7 关节（7 轴臂），代码保留 6 轴兼容（仅当 Python 返回 6 且 C API
+  第 7 槽为 0 时裁剪）。按 `get_ext_status(-1)` 返回的轴数上报 4~6 个外部轴
+  （4 个身体轴，第 5/6 个为头部轴）；两侧关节数不一致或少于 4 个外部轴时会
+  报错，轴类型未按 `body_j1` 直线、其余旋转配置时，需要按现场控制器配置调整
   `BODY_JOINT_NAMES` / `HEAD_JOINT_NAMES` / `EXT_AXIS_SCALES`。
-- 已在 Kargo 真机验证 SDK 绑定/IP 连接、`get_robot_joint_position()` 的 6 关节臂、
-  `get_ext_status()` 的 4 轴 `pos_fdb` 以及 `kine_forward` 末端位姿；K1 的 7 关节臂
-  和 6 个外部轴仍由 fake SDK 测试覆盖，未在 K1 真机验证。
+- 工位 2 真机已观测到 7+7 关节与 4 个身体轴，以及 C API 末端位姿读取；6 轴
+  兼容分支由 fake SDK 测试覆盖。旧版 README 曾把该机器人误记为 6 轴 Kargo，
+  现已按现场观测纠正。
 - 相机链路未在工位 2 真机验证（当前环境无现场相机）：去畸变、JPEG 编码和
   `already_rectified` 元数据由真实 OpenCV 与 fake VideoCapture 单测覆盖；
   三路图像为异步取最新帧，未做多相机硬件同步。Windows 上串口号不能自动
