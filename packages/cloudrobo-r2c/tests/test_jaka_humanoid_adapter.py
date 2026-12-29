@@ -614,6 +614,7 @@ def test_send_action_passes_validated_targets_to_control_thread(
             seed_fn: Any,
             *,
             c_writer: Any = None,
+            feedback_fn: Any = None,
         ) -> None:
             self.robot = robot
             self.arm_counts = arm_counts
@@ -621,6 +622,7 @@ def test_send_action_passes_validated_targets_to_control_thread(
             self.grippers = grippers
             self.seed_fn = seed_fn
             self.c_writer = c_writer
+            self.feedback_fn = feedback_fn
             self.started = False
             self.stopped = False
             self.targets: Any = None
@@ -655,6 +657,7 @@ def test_send_action_passes_validated_targets_to_control_thread(
     assert thread.targets.left_joints == [0.1] * 7
     assert thread.targets.right_eef == pytest.approx([0.4, -0.5, 0.6, 0.0, 0.0, 0.0])
     assert thread.targets.grippers == {"left": 25.0}
+    assert thread.feedback_fn is not None
 
     adapter.disconnect()
     assert thread.stopped
@@ -697,6 +700,12 @@ def test_build_control_targets_rejects_bad_lengths_and_mixed_modes() -> None:
         )
     with pytest.raises(ValueError, match="no head axes"):
         jha._build_control_targets({"head_joints": [0.0, 0.0]}, (7, 7), 4)
+    with pytest.raises(ValueError, match="outside static limits"):
+        jha._build_control_targets(
+            {"left_joints": [0.0, 0.0, 0.0, -3.0, 0.0, 0.0, 0.0]},
+            (7, 7),
+            4,
+        )
 
 
 def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
@@ -730,7 +739,7 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
     thread = jha._JakaControlThread(rc, (7, 7), 4, {}, lambda: seed, c_writer=writer)
     thread._seed = seed
     thread._initialize()
-    thread.submit(jha._build_control_targets({"left_joints": [1.0] * 7}, (7, 7), 4))
+    thread.submit(jha._build_control_targets({"left_joints": [0.2] * 7}, (7, 7), 4))
     thread.step_once()
 
     assert rc.calls[1:7] == [
@@ -747,8 +756,10 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
     assert handle == 17
     assert robot_id == 0
     assert move_mode == jha.CONTROL_MOVE_MODE_ABS
-    assert step_num == 1
-    assert joints[0] == pytest.approx(jha.MAX_JOINT_SPEED_RAD_S / jha.CONTROL_LOOP_HZ)
+    assert step_num == jha.CONTROL_JOINT_STEP_NUM
+    assert joints[0] == pytest.approx(
+        jha.MAX_JOINT_ACCEL_RAD_S2 * jha.CONTROL_PERIOD_S**2
+    )
     assert "edg_send" in rc.calls
 
     thread.submit(
@@ -763,7 +774,7 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
     )
     thread.step_once()
     pose = [call for call in rc.control_calls if call[0] == "edg_servo_p"][-1]
-    assert pose[4] == 1
+    assert pose[4] == jha.CONTROL_EEF_STEP_NUM
     assert pose[1][0] == pytest.approx(jha.MAX_EEF_LINEAR_SPEED_M_S / jha.CONTROL_LOOP_HZ * 1000.0)
     ext = [call for call in rc.control_calls if call[0] == "edg_ext_servo_j"][-1]
     assert ext[1] == jha.CONTROL_EXT_ALL
@@ -809,7 +820,7 @@ def test_control_thread_increments_from_seed_without_overshooting_target(_fake_s
     for _ in range(10):
         thread.step_once()
 
-    step = jha.MAX_JOINT_SPEED_RAD_S / jha.CONTROL_LOOP_HZ
+    step = jha.MAX_JOINT_ACCEL_RAD_S2 * jha.CONTROL_PERIOD_S**2
     assert calls[0] == pytest.approx([step] * 7)
     assert all(max(call) <= max(goal) for call in calls)
     assert calls[-1] == pytest.approx(goal)
@@ -829,14 +840,74 @@ def test_control_thread_uses_python_servo_for_six_joint_arms(_fake_sdk) -> None:
     thread = jha._JakaControlThread(rc, (6, 6), 4, {}, lambda: seed)
     thread._seed = seed
     thread._initialize()
-    thread.submit(jha._build_control_targets({"left_joints": [1.0] * 6}, (6, 6), 4))
+    thread.submit(jha._build_control_targets({"left_joints": [0.2] * 6}, (6, 6), 4))
     thread.step_once()
 
     assert "edg_servo_j" in rc.calls
     servo = [call for call in rc.control_calls if call[0] == "edg_servo_j"][-1]
     assert len(servo[1]) == 6
+    assert servo[3] == jha.CONTROL_JOINT_STEP_NUM
     assert servo[4] == 0
     assert "edg_send" in rc.calls
+
+
+def test_acceleration_limited_joint_step_ramps_and_never_overshoots() -> None:
+    period = jha.CONTROL_PERIOD_S
+    step, velocity = jha._acceleration_limited_joint_step(
+        [0.0], [1.0], [0.0], max_speed=0.1, max_acceleration=2.0, period_s=period
+    )
+    assert step[0] == pytest.approx(2.0 * period * period)
+    assert velocity[0] == pytest.approx(2.0 * period)
+    step, velocity = jha._acceleration_limited_joint_step(
+        [0.0], [0.0001], [10.0], max_speed=0.1, max_acceleration=2.0, period_s=period
+    )
+    assert step[0] == pytest.approx(0.0001)
+    assert velocity[0] == 0.0
+
+
+def test_control_thread_rejects_stale_or_mismatched_feedback(_fake_sdk) -> None:
+    rc = _FakeRC("10.0.0.2")
+    rc.login()
+    seed = jha._ControlSeed(
+        left_joints=[0.0] * 7,
+        right_joints=[0.0] * 7,
+        left_eef=[0.0] * 6,
+        right_eef=[0.0] * 6,
+        ext=[0.0] * 4,
+    )
+
+    class _FailingFeedback:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self) -> Any:
+            self.calls += 1
+            raise OSError("feedback unavailable")
+
+    feedback = _FailingFeedback()
+    thread = jha._JakaControlThread(
+        rc, (7, 7), 4, {}, lambda: seed, feedback_fn=feedback
+    )
+    thread._seed = seed
+    thread._initialize()
+    thread._feedback_at = 0.0
+    thread.submit(jha._build_control_targets({"left_joints": [0.1] * 7}, (7, 7), 4))
+    with pytest.raises(RuntimeError, match="feedback stale/unavailable"):
+        thread.step_once()
+
+    thread = jha._JakaControlThread(
+        rc,
+        (7, 7),
+        4,
+        {},
+        lambda: seed,
+        feedback_fn=lambda: ([1.0] * 7, [0.0] * 7),
+    )
+    thread._seed = seed
+    thread._initialize()
+    thread.submit(jha._build_control_targets({"left_joints": [0.1] * 7}, (7, 7), 4))
+    with pytest.raises(RuntimeError, match="tracking error"):
+        thread.step_once()
 
 
 def test_ip_is_required() -> None:

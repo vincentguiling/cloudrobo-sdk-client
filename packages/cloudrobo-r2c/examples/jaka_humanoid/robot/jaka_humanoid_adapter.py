@@ -108,11 +108,26 @@ CONTROL_PERIOD_S = 1.0 / CONTROL_LOOP_HZ
 CONTROL_MOVE_MODE_ABS = 0
 CONTROL_EXT_ALL = -1
 MAX_JOINT_SPEED_RAD_S = 0.1
+MAX_JOINT_ACCEL_RAD_S2 = 2.0
 MAX_EEF_LINEAR_SPEED_M_S = 0.2
 MAX_EEF_ANGULAR_SPEED_RAD_S = 0.5
 MAX_EXT_LINEAR_SPEED_M_S = 0.1
 MAX_EXT_ANGULAR_SPEED_RAD_S = 0.5
 CONTROL_READY_TIMEOUT_S = 5.0
+# The reference driver sends joint servo commands at 500 Hz with step_num=1.
+# This thread runs at 125 Hz, so ask EDG for the matching 8 one-millisecond
+# steps per command; EDG servo_p is already 8 ms per step.
+CONTROL_JOINT_STEP_NUM = max(1, int(round(CONTROL_PERIOD_S / 0.001)))
+CONTROL_EEF_STEP_NUM = max(1, int(round(CONTROL_PERIOD_S / 0.008)))
+MAX_FEEDBACK_AGE_S = 0.25
+MAX_JOINT_TRACKING_ERROR_RAD = 0.2
+# Static K1 joint ranges from the reference dual-arm driver (degrees -> rad).
+_JOINT_POSITION_MIN_RAD = tuple(
+    math.radians(v) for v in (-360.0, -105.0, -360.0, -145.0, -360.0, -103.0, -360.0)
+)
+_JOINT_POSITION_MAX_RAD = tuple(
+    math.radians(v) for v in (360.0, 105.0, 360.0, 30.0, 360.0, 103.0, 360.0)
+)
 
 _ARM_JOINT_ACTION_KEYS: Tuple[Tuple[str, int], ...] = (
     ("left_joints", 0),
@@ -1164,6 +1179,24 @@ def _gripper_action_value(value: Any, key: str) -> float:
     return opening
 
 
+def _validate_arm_joint_positions(values: Sequence[float], key: str) -> None:
+    """Reject arm targets outside the controller's static joint range."""
+    if len(values) > len(_JOINT_POSITION_MIN_RAD):
+        raise ValueError(
+            f"jaka_humanoid action {key!r} has {len(values)} joints; "
+            f"static limits only cover {len(_JOINT_POSITION_MIN_RAD)}"
+        )
+    for index, value in enumerate(values):
+        low = _JOINT_POSITION_MIN_RAD[index]
+        high = _JOINT_POSITION_MAX_RAD[index]
+        # A tiny tolerance avoids rejecting a target exactly on a boundary.
+        if value < low - 1e-6 or value > high + 1e-6:
+            raise ValueError(
+                f"jaka_humanoid action {key!r} joint {index + 1} target {value:.6f} rad "
+                f"is outside static limits [{low:.6f}, {high:.6f}] rad"
+            )
+
+
 def _build_control_targets(
     command: Mapping[str, Any],
     arm_counts: Tuple[int, int],
@@ -1193,6 +1226,7 @@ def _build_control_targets(
                 f"jaka_humanoid arm action joint count mismatch ({detail}); "
                 f"controller reports {expected}"
             )
+        _validate_arm_joint_positions(exact[0], f"{arm_name}_joints")
         setattr(targets, f"{arm_name}_joints", exact[0])
 
     for key, robot_id in _EEF_ACTION_KEYS:
@@ -1274,6 +1308,43 @@ def _clamp_axis_step(
             delta = -max_step
         out.append(cur + delta)
     return out
+
+
+def _acceleration_limited_joint_step(
+    current: Sequence[float],
+    target: Sequence[float],
+    previous_velocity: Sequence[float],
+    *,
+    max_speed: float,
+    max_acceleration: float,
+    period_s: float,
+) -> Tuple[List[float], List[float]]:
+    """Advance one joint command with speed and acceleration limits.
+
+    ``current`` and ``target`` are absolute joint positions.  The previous
+    command velocity is retained so a changing target cannot produce a jump in
+    commanded speed; the next waypoint is also clamped to the target interval
+    so it can never overshoot.  Returns the new command and its velocity.
+    """
+    if period_s <= 0.0:
+        raise ValueError("period_s must be positive")
+    max_delta_v = max_acceleration * period_s
+    inv_period = 1.0 / period_s
+    updated: List[float] = []
+    velocity: List[float] = []
+    for index, (cur, tgt) in enumerate(zip(current, target)):
+        prev_v = previous_velocity[index] if index < len(previous_velocity) else 0.0
+        desired_v = (tgt - cur) * inv_period
+        desired_v = max(-max_speed, min(max_speed, desired_v))
+        next_v = max(prev_v - max_delta_v, min(prev_v + max_delta_v, desired_v))
+        next_v = max(-max_speed, min(max_speed, next_v))
+        candidate = cur + next_v * period_s
+        if (tgt >= cur and candidate >= tgt) or (tgt <= cur and candidate <= tgt):
+            candidate = tgt
+            next_v = 0.0
+        updated.append(candidate)
+        velocity.append(next_v)
+    return updated, velocity
 
 
 def _check_sdk_result(result: Any, name: str) -> None:
@@ -1582,6 +1653,7 @@ class _JakaControlThread(threading.Thread):
         *,
         period_s: float = CONTROL_PERIOD_S,
         c_writer: Any = None,
+        feedback_fn: Any = None,
     ) -> None:
         super().__init__(name="jaka-humanoid-control", daemon=True)
         self._robot = robot
@@ -1589,6 +1661,7 @@ class _JakaControlThread(threading.Thread):
         self._ext_axes = ext_axes
         self._grippers = dict(grippers)
         self._seed_fn = seed_fn
+        self._feedback_fn = feedback_fn
         self._period_s = period_s
         self._c_writer = c_writer
         self._stop_event = threading.Event()
@@ -1597,6 +1670,11 @@ class _JakaControlThread(threading.Thread):
         self._targets = _ControlTargets()
         self._error: Optional[BaseException] = None
         self._seed: Optional[_ControlSeed] = None
+        self._feedback_left_joints: Optional[List[float]] = None
+        self._feedback_right_joints: Optional[List[float]] = None
+        self._feedback_at = 0.0
+        self._vel_left_joints: List[float] = []
+        self._vel_right_joints: List[float] = []
         self._cmd_left_joints: Optional[List[float]] = None
         self._cmd_right_joints: Optional[List[float]] = None
         self._cmd_left_eef: Optional[List[float]] = None
@@ -1645,6 +1723,10 @@ class _JakaControlThread(threading.Thread):
     def run(self) -> None:
         try:
             self._seed = self._seed_fn() if self._seed_fn is not None else None
+            if self._seed is not None:
+                self._feedback_left_joints = list(self._seed.left_joints)
+                self._feedback_right_joints = list(self._seed.right_joints)
+                self._feedback_at = time.monotonic()
             self._initialize()
             self._control_initialized = True
             self._ready_event.set()
@@ -1670,6 +1752,10 @@ class _JakaControlThread(threading.Thread):
             self._servo_arms.add(robot_id)
         _call_sdk(self._robot, "servo_move_ext", True)
         self._servo_ext = True
+        if self._feedback_at == 0.0 and self._seed is not None:
+            self._feedback_left_joints = list(self._seed.left_joints)
+            self._feedback_right_joints = list(self._seed.right_joints)
+            self._feedback_at = time.monotonic()
 
     def _shutdown(self) -> None:
         with self._shutdown_lock:
@@ -1693,10 +1779,58 @@ class _JakaControlThread(threading.Thread):
                     )
             self._servo_arms.clear()
 
+    def _refresh_feedback(self) -> None:
+        """Read fresh arm feedback for tracking and staleness guards."""
+        if self._feedback_fn is None:
+            return
+        try:
+            result = self._feedback_fn()
+            if not isinstance(result, tuple) or len(result) != 2:
+                raise RuntimeError("joint feedback must return (left, right)")
+            left = [float(v) for v in result[0]]
+            right = [float(v) for v in result[1]]
+        except Exception as exc:
+            age = time.monotonic() - self._feedback_at
+            if self._feedback_at == 0.0 or age > MAX_FEEDBACK_AGE_S:
+                raise RuntimeError(
+                    f"jaka_humanoid joint feedback stale/unavailable (age={age:.3f}s): {exc}"
+                ) from exc
+            logger.warning("jaka_humanoid joint feedback read failed: %s", exc)
+            return
+        self._feedback_left_joints = left
+        self._feedback_right_joints = right
+        self._feedback_at = time.monotonic()
+
+    def _check_joint_tracking(self, robot_id: int, command: Sequence[float]) -> None:
+        if self._feedback_fn is None:
+            return
+        age = time.monotonic() - self._feedback_at
+        if self._feedback_at == 0.0 or age > MAX_FEEDBACK_AGE_S:
+            raise RuntimeError(
+                f"jaka_humanoid arm {robot_id} joint feedback stale (age={age:.3f}s)"
+            )
+        measured = (
+            self._feedback_left_joints
+            if robot_id == 0
+            else self._feedback_right_joints
+        )
+        if measured is None or len(measured) != len(command):
+            raise RuntimeError(
+                f"jaka_humanoid arm {robot_id} feedback length "
+                f"{None if measured is None else len(measured)} != {len(command)}"
+            )
+        error = max(abs(float(command[i]) - measured[i]) for i in range(len(command)))
+        if error > MAX_JOINT_TRACKING_ERROR_RAD:
+            raise RuntimeError(
+                f"jaka_humanoid arm {robot_id} tracking error {error:.4f} rad exceeds "
+                f"{MAX_JOINT_TRACKING_ERROR_RAD:.2f} rad"
+            )
+
     def step_once(self) -> None:
         """Apply the latest targets once; exposed for tests and the loop."""
         with self._target_lock:
             targets = self._targets
+        self._refresh_feedback()
         self._apply_targets(targets)
         arm_sent = False
         for robot_id in sorted(self._active_arms):
@@ -1709,19 +1843,31 @@ class _JakaControlThread(threading.Thread):
                     self._goal_left_joints if robot_id == 0 else self._goal_right_joints
                 )
                 assert current is not None and goal is not None
-                max_step = MAX_JOINT_SPEED_RAD_S * self._period_s
-                updated = _clamp_axis_step(current, goal, [max_step] * len(current))
+                previous_velocity = (
+                    self._vel_left_joints if robot_id == 0 else self._vel_right_joints
+                )
+                updated, velocity = _acceleration_limited_joint_step(
+                    current,
+                    goal,
+                    previous_velocity,
+                    max_speed=MAX_JOINT_SPEED_RAD_S,
+                    max_acceleration=MAX_JOINT_ACCEL_RAD_S2,
+                    period_s=self._period_s,
+                )
                 if robot_id == 0:
                     self._cmd_left_joints = updated
+                    self._vel_left_joints = velocity
                 else:
                     self._cmd_right_joints = updated
+                    self._vel_right_joints = velocity
+                self._check_joint_tracking(robot_id, updated)
                 if len(updated) == 6:
                     _call_sdk(
                         self._robot,
                         "edg_servo_j",
                         list(updated),
                         CONTROL_MOVE_MODE_ABS,
-                        1,
+                        CONTROL_JOINT_STEP_NUM,
                         robot_id,
                     )
                 else:
@@ -1740,7 +1886,7 @@ class _JakaControlThread(threading.Thread):
                         robot_id,
                         list(updated),
                         CONTROL_MOVE_MODE_ABS,
-                        1,
+                        CONTROL_JOINT_STEP_NUM,
                     )
                 arm_sent = True
             elif mode == "eef":
@@ -1773,7 +1919,7 @@ class _JakaControlThread(threading.Thread):
                     "edg_servo_p",
                     pose,
                     CONTROL_MOVE_MODE_ABS,
-                    1,
+                    CONTROL_EEF_STEP_NUM,
                     robot_id,
                 )
                 arm_sent = True
@@ -1835,8 +1981,10 @@ class _JakaControlThread(threading.Thread):
             if values:
                 if robot_id == 0:
                     self._cmd_left_joints = list(values)
+                    self._vel_left_joints = [0.0] * len(values)
                 else:
                     self._cmd_right_joints = list(values)
+                    self._vel_right_joints = [0.0] * len(values)
         else:
             values = seed.left_eef if robot_id == 0 else seed.right_eef
             if values is not None:
@@ -2229,6 +2377,7 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
                 self._grippers,
                 self._control_seed,
                 c_writer=c_writer,
+                feedback_fn=lambda: self._read_arm_joints(self._robot),
             )
             self._control_thread.start()
         return self._control_thread
