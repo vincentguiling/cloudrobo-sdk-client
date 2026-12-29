@@ -119,6 +119,16 @@ class _FakeRC:
         self.calls.append("enable_robot")
         return [0]
 
+    def motion_abort(self) -> List[int]:
+        self.calls.append("motion_abort")
+        self.control_calls.append(("motion_abort",))
+        return [0]
+
+    def servo_move_use_none_filter(self) -> List[int]:
+        self.calls.append("servo_move_use_none_filter")
+        self.control_calls.append(("servo_move_use_none_filter",))
+        return [0]
+
     def edg_init(self, en: bool = True, *args: Any) -> List[int]:
         self.calls.append("edg_init")
         self.control_calls.append(("edg_init", en, args))
@@ -615,6 +625,7 @@ def test_send_action_passes_validated_targets_to_control_thread(
             *,
             c_writer: Any = None,
             feedback_fn: Any = None,
+            body_control_enabled: bool = True,
         ) -> None:
             self.robot = robot
             self.arm_counts = arm_counts
@@ -623,6 +634,7 @@ def test_send_action_passes_validated_targets_to_control_thread(
             self.seed_fn = seed_fn
             self.c_writer = c_writer
             self.feedback_fn = feedback_fn
+            self.body_control_enabled = body_control_enabled
             self.started = False
             self.stopped = False
             self.targets: Any = None
@@ -742,10 +754,14 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
     thread.submit(jha._build_control_targets({"left_joints": [0.2] * 7}, (7, 7), 4))
     thread.step_once()
 
-    assert rc.calls[1:7] == [
+    assert rc.calls[1:11] == [
         "power_on",
         "enable_robot",
+        "motion_abort",
         "edg_init",
+        "servo_move_use_none_filter",
+        "servo_move_enable",
+        "servo_move_enable",
         "servo_move_enable",
         "servo_move_enable",
         "servo_move_ext",
@@ -785,7 +801,9 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
     assert "edg_send_with_ext" in rc.calls
 
     thread._shutdown()
-    assert rc.calls.count("servo_move_enable") == 4
+    assert rc.calls.count("servo_move_enable") == 6
+    assert rc.calls.count("motion_abort") == 2
+    assert rc.calls[-4] == "motion_abort"
     assert ("servo_move_ext", False) in rc.control_calls
 
 
@@ -817,7 +835,7 @@ def test_control_thread_increments_from_seed_without_overshooting_target(_fake_s
     thread._seed = seed
     thread._initialize()
     thread.submit(jha._build_control_targets({"left_joints": goal}, (7, 7), 4))
-    for _ in range(10):
+    for _ in range(int(math.ceil(0.2 / jha.CONTROL_PERIOD_S))):
         thread.step_once()
 
     step = jha.MAX_JOINT_ACCEL_RAD_S2 * jha.CONTROL_PERIOD_S**2
@@ -1502,38 +1520,74 @@ def test_mock_config_translates_observation_to_r2c(_hardware_types_known) -> Non
     }
 
 
-def test_cloud_adapter_interpolates_position_step_from_current_pose():
-    current = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
-    target = [0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+def test_cloud_adapter_interpolates_joint_chunk_ending_at_target():
+    start = [0.0] * len(jca.JOINT_NAMES)
+    target = [0.3] * len(jca.JOINT_NAMES)
+    target[-1] = -0.6
 
-    step = jca._interpolate_pose(
-        current,
-        target,
-        max_linear_step=0.03,
-        max_angular_step=0.2,
+    steps = jca._interpolate_joint_chunk(start, target, 30)
+
+    assert len(steps) == 30
+    assert all(len(point) == 14 for point in steps)
+    assert steps[-1] == target
+    assert steps[0] == pytest.approx([0.01] * 13 + [-0.02])
+    assert jca._max_abs_diff(steps[-2], target) == pytest.approx(0.6 / 30)
+
+
+def test_cloud_adapter_joint_chunk_validates_length():
+    with pytest.raises(ValueError, match="14 values"):
+        jca._interpolate_joint_chunk([0.0] * 17, [0.0] * 18, 30)
+    with pytest.raises(ValueError, match="positive"):
+        jca._interpolate_joint_chunk([0.0] * 18, [0.0] * 18, 0)
+
+
+def test_cloud_adapter_builds_joint_action_chunk_metadata():
+    steps = [[float(i)] * 18 for i in range(30)]
+    action = jca._build_joint_action(steps)
+
+    assert action.chunk_size == 30
+    assert list(action.joint_states.names) == list(jca.JOINT_NAMES)
+    assert len(action.joint_states.position) == 30
+    assert list(action.joint_states.position[-1]) == pytest.approx([29.0] * 18)
+
+
+def test_body_control_defaults_to_disabled_and_can_be_enabled():
+    assert jha._parse_body_control_enabled({}) is False
+    assert jha._parse_body_control_enabled({"body_control_enabled": True}) is True
+    assert jha._parse_body_control_enabled({"body_control_enabled": "false"}) is False
+    with pytest.raises(ValueError, match="body_control_enabled"):
+        jha._parse_body_control_enabled({"body_control_enabled": "maybe"})
+
+
+def test_control_thread_does_not_enable_ext_when_body_control_disabled(_fake_sdk) -> None:
+    rc = _FakeRC("10.0.0.2")
+    rc.login()
+    seed = jha._ControlSeed(
+        left_joints=[0.0] * 7,
+        right_joints=[0.0] * 7,
+        left_eef=[0.0] * 6,
+        right_eef=[0.0] * 6,
+        ext=[0.0] * 6,
     )
-    assert step == pytest.approx([0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
-
-    final = jca._interpolate_pose(
-        current,
-        target,
-        max_linear_step=0.2,
-        max_angular_step=0.2,
+    thread = jha._JakaControlThread(
+        rc,
+        (7, 7),
+        6,
+        {},
+        lambda: seed,
+        body_control_enabled=False,
     )
-    assert final == pytest.approx(target)
-
-
-def test_cloud_adapter_interpolates_quaternion_by_angular_step():
-    half_angle = math.pi / 4.0
-    target = [0.0, 0.0, 0.0, 0.0, 0.0, math.sin(half_angle), math.cos(half_angle)]
-
-    step = jca._interpolate_pose(
-        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-        target,
-        max_linear_step=1.0,
-        max_angular_step=0.2,
+    thread._seed = seed
+    thread._initialize()
+    thread.submit(
+        jha._build_control_targets(
+            {"body_joints": [0.1, 0.2, 0.0, 0.0], "head_joints": [0.0, 0.0]},
+            (7, 7),
+            6,
+        )
     )
+    thread.step_once()
 
-    assert step[:3] == pytest.approx([0.0, 0.0, 0.0])
-    assert step[3:6] == pytest.approx([0.0, 0.0, math.sin(0.1)], abs=1e-7)
-    assert step[6] == pytest.approx(math.cos(0.1), abs=1e-7)
+    assert "servo_move_ext" not in rc.calls
+    assert not any(call[0] == "edg_ext_servo_j" for call in rc.control_calls)
+    assert thread._ext_active is False

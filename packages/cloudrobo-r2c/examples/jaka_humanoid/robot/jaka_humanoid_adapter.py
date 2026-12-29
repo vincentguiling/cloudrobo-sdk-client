@@ -103,22 +103,26 @@ EXT_AXIS_SCALES: Tuple[float, ...] = (
 # Downstream control limits.  The SDK EDG servo interface is a streaming
 # setpoint interface, so every cycle is rate-limited from the previous command;
 # a large model output therefore cannot produce a jump.
-CONTROL_LOOP_HZ = 125.0
+CONTROL_LOOP_HZ = 500.0
 CONTROL_PERIOD_S = 1.0 / CONTROL_LOOP_HZ
 CONTROL_MOVE_MODE_ABS = 0
 CONTROL_EXT_ALL = -1
-MAX_JOINT_SPEED_RAD_S = 0.1
+# 30-step / 2 s chunks (15 Hz consumption) need up to 0.253 rad/s for the
+# recorded three poses; 0.3 rad/s leaves a small margin while staying well
+# inside the tracking-error guard.
+MAX_JOINT_SPEED_RAD_S = 0.3
 MAX_JOINT_ACCEL_RAD_S2 = 2.0
 MAX_EEF_LINEAR_SPEED_M_S = 0.2
 MAX_EEF_ANGULAR_SPEED_RAD_S = 0.5
 MAX_EXT_LINEAR_SPEED_M_S = 0.1
 MAX_EXT_ANGULAR_SPEED_RAD_S = 0.5
 CONTROL_READY_TIMEOUT_S = 5.0
-# The reference driver sends joint servo commands at 500 Hz with step_num=1.
-# This thread runs at 125 Hz, so ask EDG for the matching 8 one-millisecond
-# steps per command; EDG servo_p is already 8 ms per step.
-CONTROL_JOINT_STEP_NUM = max(1, int(round(CONTROL_PERIOD_S / 0.001)))
-CONTROL_EEF_STEP_NUM = max(1, int(round(CONTROL_PERIOD_S / 0.008)))
+# The reference driver sends EDG servo commands at 500 Hz with step_num=1.
+# Keep one servo step per 2 ms control tick instead of stretching execution
+# across multiple ticks, so queued commands cannot build up inside the
+# controller after the next R2C target arrives.
+CONTROL_JOINT_STEP_NUM = 1
+CONTROL_EEF_STEP_NUM = 1
 MAX_FEEDBACK_AGE_S = 0.25
 MAX_JOINT_TRACKING_ERROR_RAD = 0.2
 # Static K1 joint ranges from the reference dual-arm driver (degrees -> rad).
@@ -822,6 +826,22 @@ def _parse_camera_settings(cfg: Mapping[str, Any]) -> Tuple[bool, Dict[str, _Cam
     if not specs:
         raise ValueError("hardware.config.camera_enabled=true requires hardware.config.cameras")
     return True, specs
+
+
+def _parse_body_control_enabled(cfg: Mapping[str, Any]) -> bool:
+    """Return whether body/head EDG axes may be commanded (default: arms only)."""
+    raw = cfg.get("body_control_enabled", False)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized in ("1", "true", "yes", "on"):
+            return True
+        if normalized in ("", "0", "false", "no", "off"):
+            return False
+    raise ValueError(
+        f"hardware.config.body_control_enabled must be a boolean, got {raw!r}"
+    )
 
 
 _CAMERA_INTRINSICS_KEYS = {
@@ -1654,11 +1674,13 @@ class _JakaControlThread(threading.Thread):
         period_s: float = CONTROL_PERIOD_S,
         c_writer: Any = None,
         feedback_fn: Any = None,
+        body_control_enabled: bool = True,
     ) -> None:
         super().__init__(name="jaka-humanoid-control", daemon=True)
         self._robot = robot
         self._arm_counts = arm_counts
         self._ext_axes = ext_axes
+        self._body_control_enabled = bool(body_control_enabled)
         self._grippers = dict(grippers)
         self._seed_fn = seed_fn
         self._feedback_fn = feedback_fn
@@ -1743,15 +1765,32 @@ class _JakaControlThread(threading.Thread):
     def _initialize(self) -> None:
         _call_sdk(self._robot, "power_on")
         _call_sdk(self._robot, "enable_robot")
+        # Abort any residual motion before entering EDG servo mode.
+        _call_sdk(self._robot, "motion_abort")
         try:
             _call_sdk(self._robot, "edg_init", True)
         except TypeError:
             _call_sdk(self._robot, "edg_init", True, "0.0.0.0", 10010)
+        # The SDK example disables the servo filter before enabling servo mode.
+        _call_sdk(self._robot, "servo_move_use_none_filter")
+        # Some controllers reject servo_move_enable(True) with
+        # ERR_FUCTION_CALL_ERROR (2) until the old servo mode is explicitly
+        # cleared.  Clear both arms first, then enter servo mode.
+        for robot_id in (0, 1):
+            try:
+                _call_sdk(self._robot, "servo_move_enable", False, True, robot_id)
+            except RuntimeError:
+                logger.warning(
+                    "JAKA servo_move_enable(False) failed for arm %d before enable",
+                    robot_id,
+                    exc_info=True,
+                )
         for robot_id in (0, 1):
             _call_sdk(self._robot, "servo_move_enable", True, True, robot_id)
             self._servo_arms.add(robot_id)
-        _call_sdk(self._robot, "servo_move_ext", True)
-        self._servo_ext = True
+        if self._body_control_enabled:
+            _call_sdk(self._robot, "servo_move_ext", True)
+            self._servo_ext = True
         if self._feedback_at == 0.0 and self._seed is not None:
             self._feedback_left_joints = list(self._seed.left_joints)
             self._feedback_right_joints = list(self._seed.right_joints)
@@ -1762,6 +1801,13 @@ class _JakaControlThread(threading.Thread):
             if self._shutdown_done:
                 return
             self._shutdown_done = True
+            # EDG commands can keep executing after the control loop stops.
+            # Abort the residual trajectory before dropping servo mode so a
+            # later run cannot fight a still-moving robot.
+            try:
+                _call_sdk(self._robot, "motion_abort")
+            except Exception:
+                logger.warning("JAKA motion_abort failed during shutdown", exc_info=True)
             if self._servo_ext:
                 try:
                     _call_sdk(self._robot, "servo_move_ext", False)
@@ -1819,11 +1865,14 @@ class _JakaControlThread(threading.Thread):
                 f"jaka_humanoid arm {robot_id} feedback length "
                 f"{None if measured is None else len(measured)} != {len(command)}"
             )
-        error = max(abs(float(command[i]) - measured[i]) for i in range(len(command)))
+        diffs = [abs(float(command[i]) - measured[i]) for i in range(len(command))]
+        error = max(diffs)
         if error > MAX_JOINT_TRACKING_ERROR_RAD:
+            worst = diffs.index(error)
             raise RuntimeError(
                 f"jaka_humanoid arm {robot_id} tracking error {error:.4f} rad exceeds "
-                f"{MAX_JOINT_TRACKING_ERROR_RAD:.2f} rad"
+                f"{MAX_JOINT_TRACKING_ERROR_RAD:.2f} rad at joint[{worst}] "
+                f"(command={float(command[worst]):.4f}, measured={float(measured[worst]):.4f})"
             )
 
     def step_once(self) -> None:
@@ -2037,7 +2086,9 @@ class _JakaControlThread(threading.Thread):
             self._goal_right_eef = list(targets.right_eef)
             self._arm_modes[1] = "eef"
             self._active_arms.add(1)
-        if targets.body_joints is not None or targets.head_joints is not None:
+        if self._body_control_enabled and (
+            targets.body_joints is not None or targets.head_joints is not None
+        ):
             if self._cmd_ext is None:
                 if seed is None:
                     raise RuntimeError(
@@ -2099,6 +2150,7 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
         self._camera_enabled, self._camera_specs = _parse_camera_settings(self._cfg)
         self._cameras: Dict[str, _OpenCVCamera] = {}
         self._gripper_specs = _parse_gripper_settings(self._cfg)
+        self._body_control_enabled = _parse_body_control_enabled(self._cfg)
         self._grippers: Dict[str, _HLGripper] = {}
         self._robot: Any = None
         self._connected = False
@@ -2378,6 +2430,7 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
                 self._control_seed,
                 c_writer=c_writer,
                 feedback_fn=lambda: self._read_arm_joints(self._robot),
+                body_control_enabled=self._body_control_enabled,
             )
             self._control_thread.start()
         return self._control_thread

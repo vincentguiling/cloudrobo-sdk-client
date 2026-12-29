@@ -28,6 +28,7 @@
 schema_version: "v2.1"
 
 runtime:
+  # R2C 每周期消费队列中的 1 步；cloud_adapter 由新观测触发，每次发 30 步/chunk。
   publish_hz: 15.0
   max_duration_s: 0.0
   dry_run: true                      # 默认 dry-run；真机运行需现场确认后手动改为 false
@@ -52,6 +53,8 @@ hardware:
     # 相机启动开关：默认 false，connect() 不会打开/占用任何相机设备。
     # 设为 true 后才按 cameras 采集、去畸变并上传图像与 intrinsics 元数据。
     camera_enabled: false
+    # 头部/腰部控制开关：默认 false，只驱动左右臂；不会使能/下发 EDG 头腰轴。
+    body_control_enabled: false
     # 工位 2 相机标定（2026-12-28 现场提供）。width/height 是去畸变输出尺寸，
     # 输入帧尺寸不同会先缩放；K/D 同时用于本地去畸变和上传的 already_rectified 元数据。
     cameras:
