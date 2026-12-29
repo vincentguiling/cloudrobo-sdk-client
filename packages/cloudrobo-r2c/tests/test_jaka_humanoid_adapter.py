@@ -7,6 +7,7 @@ YAML configs and the configurable translator.
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import struct
 import sys
@@ -23,6 +24,13 @@ if str(ROBOT_ROOT) not in sys.path:
     sys.path.insert(0, str(ROBOT_ROOT))
 
 import jaka_humanoid_adapter as jha  # noqa: E402
+
+_CLOUD_SPEC = importlib.util.spec_from_file_location(
+    "jaka_humanoid_cloud_adapter", ROBOT_ROOT.parent / "cloud_adapter.py"
+)
+assert _CLOUD_SPEC is not None and _CLOUD_SPEC.loader is not None
+jca = importlib.util.module_from_spec(_CLOUD_SPEC)
+_CLOUD_SPEC.loader.exec_module(jca)
 
 CONFIG_DIR = ROBOT_ROOT.parent / "config"
 REAL_CONFIG = CONFIG_DIR / "robot_config.yaml"
@@ -427,6 +435,52 @@ def test_jaka_c_reader_passes_handle_pointer_and_reads_fk(monkeypatch: pytest.Mo
     ]
 
 
+def test_jaka_c_reader_writes_seven_joint_servo_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: List[tuple] = []
+
+    class _FakeFn:
+        def __init__(self, impl: Any) -> None:
+            self.impl = impl
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args: Any) -> Any:
+            return self.impl(*args)
+
+    def get_joints(handle: Any, dual_ptr: Any) -> int:
+        return 0
+
+    def servo_joint(handle: Any, robot_id: int, joint_ptr: Any, move_mode: int, step_num: int) -> int:
+        obj = getattr(handle, "_obj", handle)
+        calls.append(
+            (
+                int(obj.value),
+                int(robot_id),
+                list(joint_ptr._obj.jVal),
+                int(move_mode),
+                int(step_num),
+            )
+        )
+        return 0
+
+    class _FakeLib:
+        get_robot_joint_position = _FakeFn(get_joints)
+        edg_servo_j_with_robot = _FakeFn(servo_joint)
+
+    monkeypatch.setattr(jha, "_resolve_jaka_shared_library", lambda root: Path("dummy.so"))
+    monkeypatch.setattr(jha.ctypes, "WinDLL", lambda path: _FakeLib(), raising=False)
+    monkeypatch.setattr(jha.ctypes, "CDLL", lambda path: _FakeLib(), raising=False)
+    if hasattr(jha.os, "add_dll_directory"):
+        monkeypatch.setattr(jha.os, "add_dll_directory", lambda path: None)
+
+    reader = jha._JakaDualJointReader("SDKROOT")
+    reader.servo_joint(17, 1, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], 0, 1)
+
+    assert calls == [(17, 1, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], 0, 1)]
+
+
 def test_fk_failure_keeps_joint_and_ext_observation(_fake_sdk) -> None:
     _FakeRC.fk_error = RuntimeError("FK unavailable")
     adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2"})
@@ -552,13 +606,21 @@ def test_send_action_passes_validated_targets_to_control_thread(
 ) -> None:
     class _RecordingThread:
         def __init__(
-            self, robot: Any, arm_counts: tuple, ext_axes: int, grippers: Any, seed_fn: Any
+            self,
+            robot: Any,
+            arm_counts: tuple,
+            ext_axes: int,
+            grippers: Any,
+            seed_fn: Any,
+            *,
+            c_writer: Any = None,
         ) -> None:
             self.robot = robot
             self.arm_counts = arm_counts
             self.ext_axes = ext_axes
             self.grippers = grippers
             self.seed_fn = seed_fn
+            self.c_writer = c_writer
             self.started = False
             self.stopped = False
             self.targets: Any = None
@@ -640,6 +702,24 @@ def test_build_control_targets_rejects_bad_lengths_and_mixed_modes() -> None:
 def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
     rc = _FakeRC("10.0.0.2")
     rc.login()
+
+    class _FakeCWriter:
+        def __init__(self) -> None:
+            self.joint_calls: List[tuple] = []
+
+        def servo_joint(
+            self,
+            handle: int,
+            robot_id: int,
+            joints: List[float],
+            move_mode: int,
+            step_num: int,
+        ) -> None:
+            self.joint_calls.append(
+                (handle, robot_id, list(joints), move_mode, step_num)
+            )
+
+    writer = _FakeCWriter()
     seed = jha._ControlSeed(
         left_joints=[0.0] * 7,
         right_joints=[0.0] * 7,
@@ -647,7 +727,7 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
         right_eef=[0.0] * 6,
         ext=[0.0] * 4,
     )
-    thread = jha._JakaControlThread(rc, (7, 7), 4, {}, lambda: seed)
+    thread = jha._JakaControlThread(rc, (7, 7), 4, {}, lambda: seed, c_writer=writer)
     thread._seed = seed
     thread._initialize()
     thread.submit(jha._build_control_targets({"left_joints": [1.0] * 7}, (7, 7), 4))
@@ -661,10 +741,14 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
         "servo_move_enable",
         "servo_move_ext",
     ]
-    servo = [call for call in rc.control_calls if call[0] == "edg_servo_j"][-1]
-    assert servo[4] == 0
-    assert servo[2] == jha.CONTROL_MOVE_MODE_ABS
-    assert servo[1][0] == pytest.approx(jha.MAX_JOINT_SPEED_RAD_S / jha.CONTROL_LOOP_HZ)
+    assert "edg_servo_j" not in rc.calls
+    assert len(writer.joint_calls) == 1
+    handle, robot_id, joints, move_mode, step_num = writer.joint_calls[0]
+    assert handle == 17
+    assert robot_id == 0
+    assert move_mode == jha.CONTROL_MOVE_MODE_ABS
+    assert step_num == 1
+    assert joints[0] == pytest.approx(jha.MAX_JOINT_SPEED_RAD_S / jha.CONTROL_LOOP_HZ)
     assert "edg_send" in rc.calls
 
     thread.submit(
@@ -692,6 +776,67 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
     thread._shutdown()
     assert rc.calls.count("servo_move_enable") == 4
     assert ("servo_move_ext", False) in rc.control_calls
+
+
+def test_control_thread_increments_from_seed_without_overshooting_target(_fake_sdk) -> None:
+    rc = _FakeRC("10.0.0.2")
+    rc.login()
+    calls: List[List[float]] = []
+
+    class _FakeCWriter:
+        def servo_joint(self, handle, robot_id, joints, move_mode, step_num):
+            calls.append(list(joints))
+
+    seed = jha._ControlSeed(
+        left_joints=[0.0] * 7,
+        right_joints=[0.0] * 7,
+        left_eef=[0.0] * 6,
+        right_eef=[0.0] * 6,
+        ext=[0.0] * 4,
+    )
+    goal = [0.003] * 7
+    thread = jha._JakaControlThread(
+        rc,
+        (7, 7),
+        4,
+        {},
+        lambda: seed,
+        c_writer=_FakeCWriter(),
+    )
+    thread._seed = seed
+    thread._initialize()
+    thread.submit(jha._build_control_targets({"left_joints": goal}, (7, 7), 4))
+    for _ in range(10):
+        thread.step_once()
+
+    step = jha.MAX_JOINT_SPEED_RAD_S / jha.CONTROL_LOOP_HZ
+    assert calls[0] == pytest.approx([step] * 7)
+    assert all(max(call) <= max(goal) for call in calls)
+    assert calls[-1] == pytest.approx(goal)
+    thread._shutdown()
+
+
+def test_control_thread_uses_python_servo_for_six_joint_arms(_fake_sdk) -> None:
+    rc = _FakeRC("10.0.0.2")
+    rc.login()
+    seed = jha._ControlSeed(
+        left_joints=[0.0] * 6,
+        right_joints=[0.0] * 6,
+        left_eef=[0.0] * 6,
+        right_eef=[0.0] * 6,
+        ext=[0.0] * 4,
+    )
+    thread = jha._JakaControlThread(rc, (6, 6), 4, {}, lambda: seed)
+    thread._seed = seed
+    thread._initialize()
+    thread.submit(jha._build_control_targets({"left_joints": [1.0] * 6}, (6, 6), 4))
+    thread.step_once()
+
+    assert "edg_servo_j" in rc.calls
+    servo = [call for call in rc.control_calls if call[0] == "edg_servo_j"][-1]
+    assert len(servo[1]) == 6
+    assert servo[4] == 0
+    assert "edg_send" in rc.calls
 
 
 def test_ip_is_required() -> None:
@@ -1284,3 +1429,40 @@ def test_mock_config_translates_observation_to_r2c(_hardware_types_known) -> Non
         "left_gripper": pytest.approx(25.0),
         "right_gripper": pytest.approx(75.0),
     }
+
+
+def test_cloud_adapter_interpolates_position_step_from_current_pose():
+    current = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    target = [0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+    step = jca._interpolate_pose(
+        current,
+        target,
+        max_linear_step=0.03,
+        max_angular_step=0.2,
+    )
+    assert step == pytest.approx([0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+
+    final = jca._interpolate_pose(
+        current,
+        target,
+        max_linear_step=0.2,
+        max_angular_step=0.2,
+    )
+    assert final == pytest.approx(target)
+
+
+def test_cloud_adapter_interpolates_quaternion_by_angular_step():
+    half_angle = math.pi / 4.0
+    target = [0.0, 0.0, 0.0, 0.0, 0.0, math.sin(half_angle), math.cos(half_angle)]
+
+    step = jca._interpolate_pose(
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        target,
+        max_linear_step=1.0,
+        max_angular_step=0.2,
+    )
+
+    assert step[:3] == pytest.approx([0.0, 0.0, 0.0])
+    assert step[3:6] == pytest.approx([0.0, 0.0, math.sin(0.1)], abs=1e-7)
+    assert step[6] == pytest.approx(math.cos(0.1), abs=1e-7)

@@ -107,7 +107,7 @@ CONTROL_LOOP_HZ = 125.0
 CONTROL_PERIOD_S = 1.0 / CONTROL_LOOP_HZ
 CONTROL_MOVE_MODE_ABS = 0
 CONTROL_EXT_ALL = -1
-MAX_JOINT_SPEED_RAD_S = 0.8
+MAX_JOINT_SPEED_RAD_S = 0.1
 MAX_EEF_LINEAR_SPEED_M_S = 0.2
 MAX_EEF_ANGULAR_SPEED_RAD_S = 0.5
 MAX_EXT_LINEAR_SPEED_M_S = 0.1
@@ -566,6 +566,16 @@ class _JakaDualJointReader:
                 ctypes.POINTER(_CCartesianPose),
             ]
             self._fk_fn.restype = ctypes.c_int
+        self._servo_j_fn = getattr(self._lib, "edg_servo_j_with_robot", None)
+        if self._servo_j_fn is not None:
+            self._servo_j_fn.argtypes = [
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.c_ubyte,
+                ctypes.POINTER(_CJointValue),
+                ctypes.c_int,
+                ctypes.c_uint,
+            ]
+            self._servo_j_fn.restype = ctypes.c_int
 
     def read(self, handle: int) -> Tuple[List[float], List[float]]:
         if not isinstance(handle, int) or handle < 0:
@@ -616,6 +626,45 @@ class _JakaDualJointReader:
         if not all(math.isfinite(v) for v in result):
             raise RuntimeError("JAKA C API kine_forward_with_robot returned a non-finite pose")
         return result
+
+    def servo_joint(
+        self,
+        handle: int,
+        robot_id: int,
+        joints: Sequence[float],
+        move_mode: int = CONTROL_MOVE_MODE_ABS,
+        step_num: int = 1,
+    ) -> None:
+        """Write one arm's EDG joint target for 7-axis robots via the C API.
+
+        The Python ``edg_servo_j`` binding validates each arm as a 6-element
+        vector and therefore rejects the K1's seven joints.  ``edg_servo_j_with_robot``
+        takes a 7-slot ``JointValue`` and uses the existing logged-in handle;
+        callers still flush the EDG cache with ``edg_send`` / ``edg_send_with_ext``.
+        """
+        if not isinstance(handle, int) or handle < 0:
+            raise RuntimeError(f"invalid JAKA control handle: {handle!r}")
+        if self._servo_j_fn is None:
+            raise RuntimeError(
+                "jakaAPI shared library has no edg_servo_j_with_robot symbol"
+            )
+        values = [float(v) for v in joints]
+        if len(values) not in ARM_JOINT_COUNTS:
+            raise RuntimeError(f"JAKA EDG servo expected 6 or 7 joints, got {len(values)}")
+        joint = _CJointValue()
+        for index, value in enumerate(values):
+            joint.jVal[index] = value
+        ret = self._servo_j_fn(
+            ctypes.byref(ctypes.c_int(handle)),
+            int(robot_id),
+            ctypes.byref(joint),
+            int(move_mode),
+            int(step_num),
+        )
+        if ret != 0:
+            raise RuntimeError(
+                f"JAKA C API edg_servo_j_with_robot(robot_id={robot_id}) failed: ret={ret}"
+            )
 
 
 # ── camera observation (OpenCV capture + local undistortion) ─────────────
@@ -1532,6 +1581,7 @@ class _JakaControlThread(threading.Thread):
         seed_fn: Any,
         *,
         period_s: float = CONTROL_PERIOD_S,
+        c_writer: Any = None,
     ) -> None:
         super().__init__(name="jaka-humanoid-control", daemon=True)
         self._robot = robot
@@ -1540,6 +1590,7 @@ class _JakaControlThread(threading.Thread):
         self._grippers = dict(grippers)
         self._seed_fn = seed_fn
         self._period_s = period_s
+        self._c_writer = c_writer
         self._stop_event = threading.Event()
         self._ready_event = threading.Event()
         self._target_lock = threading.Lock()
@@ -1664,14 +1715,33 @@ class _JakaControlThread(threading.Thread):
                     self._cmd_left_joints = updated
                 else:
                     self._cmd_right_joints = updated
-                _call_sdk(
-                    self._robot,
-                    "edg_servo_j",
-                    list(updated),
-                    CONTROL_MOVE_MODE_ABS,
-                    1,
-                    robot_id,
-                )
+                if len(updated) == 6:
+                    _call_sdk(
+                        self._robot,
+                        "edg_servo_j",
+                        list(updated),
+                        CONTROL_MOVE_MODE_ABS,
+                        1,
+                        robot_id,
+                    )
+                else:
+                    if self._c_writer is None:
+                        raise RuntimeError(
+                            "jaka_humanoid 7-joint EDG servo requires the jakaAPI "
+                            "shared library (check hardware.config.sdk_root)"
+                        )
+                    handle = getattr(self._robot, "handle", None)
+                    if not isinstance(handle, int) or handle < 0:
+                        raise RuntimeError(
+                            f"jaka_humanoid SDK robot has no usable control handle: {handle!r}"
+                        )
+                    self._c_writer.servo_joint(
+                        handle,
+                        robot_id,
+                        list(updated),
+                        CONTROL_MOVE_MODE_ABS,
+                        1,
+                    )
                 arm_sent = True
             elif mode == "eef":
                 current = self._cmd_left_eef if robot_id == 0 else self._cmd_right_eef
@@ -2151,12 +2221,14 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
         if self._control_thread is None:
             self._arm_counts = (len(seed.left_joints), len(seed.right_joints))
             self._ext_axes = len(seed.ext)
+            c_writer = self._ensure_c_reader(warn=True)
             self._control_thread = _JakaControlThread(
                 self._robot,
                 self._arm_counts,
                 self._ext_axes,
                 self._grippers,
                 self._control_seed,
+                c_writer=c_writer,
             )
             self._control_thread.start()
         return self._control_thread
