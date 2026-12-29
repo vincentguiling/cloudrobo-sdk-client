@@ -30,7 +30,7 @@ schema_version: "v2.1"
 runtime:
   publish_hz: 15.0
   max_duration_s: 0.0
-  dry_run: false                     # 现场负责人已确认；只在有人值守急停时执行动作
+  dry_run: true                      # 默认 dry-run；真机运行需现场确认后手动改为 false
   action_response_timeout_s: 3.0
   action_response_timeout_initial_s: 3.0
   action_response_timeout_backoff: 3.0
