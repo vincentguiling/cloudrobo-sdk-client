@@ -5,12 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jaka-humanoid-robot"
 version = "0.1.0"
-description = "JAKA K1/Kargo humanoid R2C adapter (observation-only, out-of-tree example)"
+description = "JAKA K1/Kargo humanoid R2C adapter (observation + control, out-of-tree example)"
 requires-python = ">=3.10"
 # 依赖 hw-cloudrobo-r2c（同仓开发环境已 editable 安装；此处不声明，
 # 避免从索引拉取）。JAKA Dual SDK（jkrc.so）由 config.sdk_root 指向
 # 交付根目录后懒加载，无 pip 包。
 dependencies = []
+
+[project.optional-dependencies]
+gripper = ["pyserial>=3.5"]
 
 # 本包独立于 SDK 安装树（examples/jaka_humanoid/robot 即 jaka_humanoid_robot
 # 包根），以“三方适配器”模式经 entry-points 注册：

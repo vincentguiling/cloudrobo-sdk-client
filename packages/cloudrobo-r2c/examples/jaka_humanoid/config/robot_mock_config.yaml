@@ -10,7 +10,7 @@ schema_version: "v2.1"
 runtime:
   publish_hz: 30.0
   max_duration_s: 0.0
-  dry_run: true
+  dry_run: false
   action_response_timeout_s: 3.0
   action_response_timeout_initial_s: 3.0
   action_response_timeout_backoff: 3.0
@@ -64,6 +64,14 @@ hardware:
               [0.0, 0.0, 1.0]]
           model: "inverse_brown_conrady"
           distortion: [-0.05574048, 0.06249798, 0.00004841, 0.00047608, -0.02152999]
+    # mock 不打开串口，仅用固定开度验证 end_effector_states 映射链路。
+    grippers:
+      left:
+        enabled: true
+        port: "mock-left"
+      right:
+        enabled: true
+        port: "mock-right"
 
 translator:
   type: "configurable"
@@ -80,6 +88,12 @@ device_to_r2c:
       required: false
     - target_key: "end_effector_poses.pose"
       source_path: "end_effector_poses.pose"
+      required: false
+    - target_key: "end_effector_states.names"
+      source_path: "end_effector_states.names"
+      required: false
+    - target_key: "end_effector_states.position"
+      source_path: "end_effector_states.position"
       required: false
 
     # 图像为合成已去畸变帧；元数据与真机配置同契约，随 camera_enabled 开关出现。
@@ -161,6 +175,45 @@ device_to_r2c:
 
 r2c_to_device:
   mappings:
-    - target: "ignored_no_actions"
-      source: "extensions.jaka_humanoid_no_actions"
+    - target: "left_joints"
+      source: "joint_states.position"
+      source_name_ref: ["left_arm_j1", "left_arm_j2", "left_arm_j3", "left_arm_j4",
+                        "left_arm_j5", "left_arm_j6", "left_arm_j7"]
+      required: false
+    - target: "left_joints_6"
+      source: "joint_states.position"
+      source_name_ref: ["left_arm_j1", "left_arm_j2", "left_arm_j3", "left_arm_j4",
+                        "left_arm_j5", "left_arm_j6"]
+      required: false
+    - target: "right_joints"
+      source: "joint_states.position"
+      source_name_ref: ["right_arm_j1", "right_arm_j2", "right_arm_j3", "right_arm_j4",
+                        "right_arm_j5", "right_arm_j6", "right_arm_j7"]
+      required: false
+    - target: "right_joints_6"
+      source: "joint_states.position"
+      source_name_ref: ["right_arm_j1", "right_arm_j2", "right_arm_j3", "right_arm_j4",
+                        "right_arm_j5", "right_arm_j6"]
+      required: false
+    - target: "body_joints"
+      source: "joint_states.position"
+      source_name_ref: ["body_j1", "body_j2", "body_j3", "body_j4"]
+      required: false
+    - target: "head_joints"
+      source: "joint_states.position"
+      source_name_ref: ["head_j1", "head_j2"]
+      required: false
+    - target: "left_eef"
+      source: "end_effector_poses.left_ee.pose"
+      required: false
+    - target: "right_eef"
+      source: "end_effector_poses.right_ee.pose"
+      required: false
+    - target: "left_gripper"
+      source: "end_effector_states.position"
+      source_name_ref: "left_gripper"
+      required: false
+    - target: "right_gripper"
+      source: "end_effector_states.position"
+      source_name_ref: "right_gripper"
       required: false

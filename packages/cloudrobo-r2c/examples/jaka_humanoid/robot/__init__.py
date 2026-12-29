@@ -8,8 +8,9 @@ entry-points 注册：
         jaka_humanoid       → 真机（SDK V2.3.4_DUAL ``jkrc``，懒加载）
         jaka_humanoid_mock  → 软件 mock（无 SDK / 无网络，仅观测链路联调）
 
-本适配器只接入观测；不接入动作、告警、事件、state/current 或导航；相机由
-``hardware.config.camera_enabled`` 控制是否接入（默认关闭）。
+本适配器接入观测与下行控制；不接入告警、事件、state/current 或导航；相机由
+``hardware.config.camera_enabled`` 控制是否接入（默认关闭）；慧灵夹爪反馈由
+``hardware.config.grippers`` 控制（默认关闭），下行动作可写夹爪目标开度。
 """
 
 from .jaka_humanoid_adapter import (

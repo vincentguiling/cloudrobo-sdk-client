@@ -1,16 +1,17 @@
-# 节卡（JAKA）人形机器人 R2C 接入启动指南（纯观测）
+# 节卡（JAKA）人形机器人 R2C 接入启动指南（观测 + 下行控制）
 
 按 `SDK V2.3.4_DUAL`（K1-SDK）接入 JAKA K1 / Kargo 人形机器人，参考
 `examples/lingloong` 的三方 out-of-tree 适配器模式（entry-points 注册）。
 
-**接入范围仅限观测**：不接入告警、事件、`state/current` 状态上报、夹爪、
-导航或动作。相机在观测范围内：适配器用 OpenCV 采集三路相机，并在上传前
-按配置的内参 `K` / 畸变参数 `D` 完成去畸变；上行元数据固定写
-`model="already_rectified"`、`distortion=[]`。相机采集默认关闭
-（`hardware.config.camera_enabled: false`），避免默认占用相机设备；设为
-`true` 才打开相机并上传图像/元数据。适配器 `connect()` 只做
-SDK `login()`，不下发 `power_on` / `enable_robot` / `servo_move_enable` /
-`edg_init` 等任何控制命令；`send_action()` 收到动作只记录 warning 并忽略。
+**接入范围**：观测 + 下行控制；不接入告警、事件、`state/current` 状态上报或
+导航。观测包含关节、末端位姿、可选三路相机，以及可选慧灵（HL）夹爪的开度
+反馈。下行控制支持双臂关节、双臂末端位姿、4~6 个身体/头部外部轴和双夹爪；
+首个动作到达后按需启动控制线程，自动执行 `power_on` / `enable_robot` /
+`edg_init` / `servo_move_enable`，并以 125Hz 限速通过 EDG 伺服接口下发。
+相机在观测范围内：适配器用 OpenCV 采集三路相机，并在上传前按配置的内参
+`K` / 畸变参数 `D` 完成去畸变；上行元数据固定写 `model="already_rectified"`、
+`distortion=[]`。相机采集默认关闭（`hardware.config.camera_enabled: false`），
+避免默认占用相机设备；设为 `true` 才打开相机并上传图像/元数据。
 
 | entry point | 说明 |
 |---|---|
@@ -25,11 +26,14 @@ SDK `login()`，不下发 `power_on` / `enable_robot` / `servo_move_enable` /
 | `joint_states.position` | 双臂关节 `get_robot_joint_position()`（rad）；外部轴来自 `get_ext_status(-1)`：`body_j1` 为 ext0（mm→m），`body_j2..j4` 与头部轴为 deg→rad |
 | `end_effector_poses.names` | `["left_ee", "right_ee"]` |
 | `end_effector_poses.pose` | 7 维 `[x, y, z, qx, qy, qz, qw]`（m）；由 `kine_forward(robot_id, joints)` 的 mm/rpy 转换；控制器不响应 FK 时**自动省略该项**，关节观测照常上报 |
+| `end_effector_states.names` | 可选的 `left_gripper` / `right_gripper`（只包含 `grippers` 中启用且读到有效值的夹爪） |
+| `end_effector_states.position` | 慧灵夹爪归一化开度 `0~1`（0 闭合，1 全开）；反馈来自 Modbus-RTU 寄存器 `0x0040` ready 与 `0x0042` 开度（mm/80） |
 | `head` / `left` / `right` | 三路 BGR 帧（头部 1280×720、腕部 640×480），已在适配器内去畸变；映射为 `images.color.front` / `left_wrist` / `right_wrist` JPEG |
 | `extensions.intrinsics_cam_*` | 三路标定元数据：`_K`、`_hw`、`_model="already_rectified"`、`_distortion=[]`（`FLOAT64, shape [0]`）、`_provenance` |
 
 不发布 `joint_states.velocity` / `torque`（SDK V2.3.4_DUAL 未提供对应的只读
-关节反馈），不发布夹爪、底盘、导航或 session 状态流。
+关节反馈），不发布底盘、导航或 session 状态流。夹爪反馈只读，但下行动作可
+通过 `left_gripper` / `right_gripper` 写目标开度（Modbus 寄存器 `0x0002`）。
 
 ## 0. 前置准备
 
@@ -40,6 +44,8 @@ uv pip install -e ".[client,cloud-adapter]"     # 或 pip install -e ...
 
 # 2. 安装本适配器包（注册 entry points）
 uv pip install -e examples/jaka_humanoid/robot   # 或 pip install -e ...
+# 启用慧灵夹爪反馈/控制时，另装串口依赖：pip install "pyserial>=3.5"
+#（或 uv pip install -e "examples/jaka_humanoid/robot[gripper]"）
 
 # 3. SDK V2.3.4_DUAL 解压到本机，确认存在 Python 绑定：
 #    Linux:   lib/<arch>/python3/jkrc.so
@@ -75,8 +81,9 @@ python -m cloudrobo_r2c.cloudroboclient \
 
 **Mock 联调（无 SDK/无控制器）**：把 `--robot-config` 换成
 `examples/jaka_humanoid/config/robot_mock_config.yaml`；输出固定 20 关节
-（14 臂 + 4 身体 + 2 头）+ 2 个末端位姿 + 三路合成相机帧，用于验证
-entry point、schema、观测 mapping、相机编码与上行链路。
+（14 臂 + 4 身体 + 2 头）+ 2 个末端位姿 + 两个夹爪开度（0.42 / 0.58）+ 三路
+合成相机帧；`send_action()` 会更新关节、末端位姿和夹爪状态，用于验证 entry
+point、schema、观测/动作 mapping、相机编码与上行链路。
 
 ## 2. 联调验证
 
@@ -95,13 +102,22 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
 1. 先跑 mock 配置 + 观测订阅，确认关节名顺序、单位、上行字段与三路图像
 2. 真机：确认控制器 IP / SDK 路径与相机设备节点，只做 login 后读取观测，
    日志核对关节数值、相机型号与画面去畸变效果
-3. 现场有人值守急停；本配置没有上使能/动作路径，不要把它用于任何动作闭环
+3. 下行控制必须现场有人值守并确认急停可用：首个动作会自动上电、使能并进入
+   EDG 伺服模式；先小步长验证关节方向、末端位姿单位（m/rad）和夹爪行程，
+   再接入闭环策略
 
 ## 3. 配置要点
 
-- `runtime.dry_run: true` 固定开启，`keyboard_control.enabled: false`。
+- `runtime.dry_run` 默认 `false`，动作到达后下发；调试观测时可临时改为
+  `true`，此时只发布观测、不调用 `send_action()`。`keyboard_control.enabled: false`。
 - 不配置 `hardware.topics`（因此不产生 `state/current`）、`camera_streaming`、
   `teleop_to_device` 或告警/事件规则。
+- `hardware.config.grippers`：慧灵夹爪，每侧 `enabled` **默认 `false`**，启用时
+  必须填写 `port`（Linux 如 `/dev/ttyUSB0`，Windows 如 `COM3`）；需要
+  `pyserial>=3.5`。反馈读取 Modbus-RTU 寄存器 `0x0040`（ready=5 才接受
+  8 字节 float）与 `0x0042`（开度 mm/80）；下行动作通过 `0x0002` 写入
+  目标开度（float mm）。启动时 ready 非 5 或开度超出 `0~80mm` 会让
+  `connect()` 失败。
 - `hardware.config.camera_enabled`：相机启动开关，**默认 `false`**。为
   `false` 时 `connect()` 不解析/不打开任何相机，也不上传图像和
   `intrinsics_cam_*` 元数据；设为 `true` 时必须配置 `hardware.config.cameras`。
@@ -118,9 +134,12 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
   无首帧时，`connect()` 会报错并清理已启动的相机与 SDK 会话。
 - 相机设备是独占的：同一时刻只能被一个进程打开；需要并行运行多个客户端时，
   只让一个进程开启 `camera_enabled`，其他进程保持默认 `false`。
-- `r2c_to_device.mappings` 必须至少一条（schema 要求），配置中使用不存在
-  的 `extensions.jaka_humanoid_no_actions` 源字段，实际不会生成任何动作；
-  即使动作到达，`send_action()` 也只记录 warning。
+- `r2c_to_device.mappings` 支持以下动作键（全部可选，按到达动作生成）：
+  `left_joints` / `right_joints`（7 关节）、`left_joints_6` / `right_joints_6`
+  （6 关节）、`body_joints`（4 轴）、`head_joints`（2 轴）、`left_eef` /
+  `right_eef`（6 维 xyzrpy 或 7 维 xyz+四元数）、`left_gripper` /
+  `right_gripper`（0~1）。同一条动作内同一手臂不能同时给关节和末端位姿，
+  也不能同时给 6 维和 7 维位姿。
 - `runtime.heartbeat` 是会话连接保活，不属于机器人状态流；按现场会话要求调整。
 
 ## 4. 已知限制
@@ -144,6 +163,14 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
 - 畸变模型支持 `rational_polynomial`（8 系数）、`inverse_brown_conrady` /
   `brown_conrady` / `plumb_bob`（4/5/8 系数）；模型不匹配或参数长度不符会在
   配置加载时直接报错。标定为静态配置，不支持运行时更新。
+- 慧灵夹爪反馈与写目标当前由 fake Modbus 从站单测覆盖，未在真实夹爪/串口上
+  验证；现场需确认夹爪确实是 Modbus-RTU 从站地址 1、115200 8N1、寄存器地址、
+  写目标寄存器和 `80mm` 行程与现场一致（不一致时调整 `_HLGripper` 常量）。
+  夹爪关闭或读取失效时 `end_effector_states` 自动省略，不影响关节和其他观测。
+- 下行控制已由 fake SDK 单测覆盖，**尚未在真实 K1/Kargo 上验证**。现场首次
+  联调必须有人值守并确认急停可用；先小步长确认关节方向、末端位姿单位与夹爪
+  行程，再逐步放开速度。控制线程在首个动作到达时才上电/使能，`disconnect()`
+  或动作异常停止时会下使能并退出 EDG 模式。
 - 机器人本体：适配器只调用一次 `login()`、`disconnect()` 时 `logout()`，
   不主动抢占或踢掉其他连接。SDK V2.3.4_DUAL 文档未定义多客户端同时登录同一
   控制器时的控制权/抢占语义，未做现场验证；建议同一控制器只运行一个客户端。

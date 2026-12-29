@@ -1,4 +1,4 @@
-"""Tests for the observation-only JAKA K1/Kargo humanoid adapter.
+"""Tests for the JAKA K1/Kargo humanoid adapter (observation + control).
 
 No JAKA SDK or controller is required: the real adapter is exercised against a
 fixture-injected fake ``jkrc`` module, and the mock adapter against the shipped
@@ -8,6 +8,7 @@ YAML configs and the configurable translator.
 from __future__ import annotations
 
 import math
+import struct
 import sys
 import types
 from pathlib import Path
@@ -48,7 +49,7 @@ class _FakeJoint:
 
 
 class _FakeRC:
-    """Records every SDK call; only read-only observation getters are allowed."""
+    """Records every SDK call; control methods are explicit for action tests."""
 
     instances: List["_FakeRC"] = []
     login_ret = 0
@@ -62,11 +63,14 @@ class _FakeRC:
     def __init__(self, ip: str) -> None:
         self.ip = ip
         self.calls: List[str] = []
+        self.control_calls: List[tuple] = []
         self.closed = False
+        self.handle = -1
         _FakeRC.instances.append(self)
 
     def login(self) -> List[int]:
         self.calls.append("login")
+        self.handle = 17
         return [_FakeRC.login_ret]
 
     def logout(self) -> List[int]:
@@ -96,6 +100,62 @@ class _FakeRC:
                 "rpy": [0.0, 0.0, math.pi / 2.0],
             },
         )
+
+    def power_on(self) -> List[int]:
+        self.calls.append("power_on")
+        return [0]
+
+    def enable_robot(self) -> List[int]:
+        self.calls.append("enable_robot")
+        return [0]
+
+    def edg_init(self, en: bool = True, *args: Any) -> List[int]:
+        self.calls.append("edg_init")
+        self.control_calls.append(("edg_init", en, args))
+        return [0]
+
+    def servo_move_enable(self, enable: bool, is_block: bool = True, robot_id: int = 0) -> List[int]:
+        self.calls.append("servo_move_enable")
+        self.control_calls.append(("servo_move_enable", enable, is_block, robot_id))
+        return [0]
+
+    def servo_move_ext(self, enable: bool) -> List[int]:
+        self.calls.append("servo_move_ext")
+        self.control_calls.append(("servo_move_ext", enable))
+        return [0]
+
+    def edg_servo_j(
+        self, joint_pos: List[float], move_mode: int = 0, step_num: int = 1, robot_id: int = 0
+    ) -> List[int]:
+        self.calls.append("edg_servo_j")
+        self.control_calls.append(("edg_servo_j", list(joint_pos), move_mode, step_num, robot_id))
+        return [0]
+
+    def edg_servo_p(
+        self, end_pos: List[float], move_mode: int = 0, step_num: int = 1, robot_id: int = 0
+    ) -> List[int]:
+        self.calls.append("edg_servo_p")
+        self.control_calls.append(("edg_servo_p", list(end_pos), move_mode, step_num, robot_id))
+        return [0]
+
+    def edg_ext_servo_j(
+        self, ext_id: int, pos: List[float], move_mode: int = 0, step_num: int = 1
+    ) -> List[int]:
+        self.calls.append("edg_ext_servo_j")
+        self.control_calls.append(("edg_ext_servo_j", ext_id, list(pos), move_mode, step_num))
+        return [0]
+
+    def edg_send(self) -> List[int]:
+        self.calls.append("edg_send")
+        return [0]
+
+    def edg_send_ext(self) -> List[int]:
+        self.calls.append("edg_send_ext")
+        return [0]
+
+    def edg_send_with_ext(self) -> List[int]:
+        self.calls.append("edg_send_with_ext")
+        return [0]
 
     def __getattr__(self, name: str) -> Any:
         if name in FORBIDDEN_CONTROL_CALLS:
@@ -171,6 +231,71 @@ def test_connect_only_logs_in_and_never_controls_robot(_fake_sdk) -> None:
     assert not adapter._connected
 
 
+def test_c_api_recovers_seven_joint_arms_when_python_returns_six(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _FakeRC.joint_positions = (
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6],
+    )
+    calls: List[tuple] = []
+
+    class _FakeDualJointReader:
+        def __init__(self, sdk_root: str) -> None:
+            calls.append(("init", sdk_root))
+
+        def read(self, handle: int) -> tuple:
+            calls.append(("read", handle))
+            return (
+                [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7],
+                [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6, -0.7],
+            )
+
+    monkeypatch.setattr(jha, "_JakaDualJointReader", _FakeDualJointReader)
+    adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2", "sdk_root": "SDKROOT"})
+    adapter.connect()
+    observation = adapter.get_observation()
+
+    joint_states = observation["joint_states"]
+    assert joint_states["names"] == (
+        list(jha.LEFT_ARM_JOINT_NAMES)
+        + list(jha.RIGHT_ARM_JOINT_NAMES)
+        + list(jha.BODY_JOINT_NAMES)
+    )
+    assert len(joint_states["names"]) == 18
+    assert joint_states["position"] == pytest.approx(
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+        + [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6, -0.7]
+        + [0.3, math.pi, -math.pi / 2.0, 0.0]
+    )
+    assert calls == [("init", "SDKROOT"), ("read", 17)]
+    rc = _FakeRC.instances[-1]
+    assert rc.calls.count("login") == 1
+    assert not any(call in FORBIDDEN_CONTROL_CALLS for call in rc.calls)
+
+
+def test_c_api_failure_falls_back_to_python_joint_count(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _FakeRC.joint_positions = (
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6],
+    )
+
+    class _BrokenDualJointReader:
+        def __init__(self, sdk_root: str) -> None:
+            raise RuntimeError("jakaAPI shared library not found")
+
+    monkeypatch.setattr(jha, "_JakaDualJointReader", _BrokenDualJointReader)
+    adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2", "sdk_root": "missing"})
+    adapter.connect()
+    with caplog.at_level("WARNING"):
+        observation = adapter.get_observation()
+    assert len(observation["joint_states"]["names"]) == 16
+    assert "C API joint feedback unavailable" in caplog.text
+    assert "jakaAPI shared library not found" in caplog.text
+
+
 def test_real_observation_formats_joints_ext_axes_and_eef_pose(_fake_sdk) -> None:
     adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2"})
     adapter.connect()
@@ -196,6 +321,7 @@ def test_real_observation_formats_joints_ext_axes_and_eef_pose(_fake_sdk) -> Non
     )
     assert eef["pose"][1][0] == pytest.approx(0.2)
     assert eef["pose"][1][3:] == pytest.approx(eef["pose"][0][3:])
+    assert "end_effector_states" not in observation
 
     rc = _FakeRC.instances[-1]
     assert set(rc.calls) == {
@@ -287,13 +413,151 @@ def test_login_failure_raises_and_logs_out(_fake_sdk) -> None:
     assert not adapter._connected
 
 
-def test_send_action_is_ignored(_fake_sdk, caplog: pytest.LogCaptureFixture) -> None:
+def test_send_action_passes_validated_targets_to_control_thread(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _RecordingThread:
+        def __init__(
+            self, robot: Any, arm_counts: tuple, ext_axes: int, grippers: Any, seed_fn: Any
+        ) -> None:
+            self.robot = robot
+            self.arm_counts = arm_counts
+            self.ext_axes = ext_axes
+            self.grippers = grippers
+            self.seed_fn = seed_fn
+            self.started = False
+            self.stopped = False
+            self.targets: Any = None
+
+        def start(self) -> None:
+            self.started = True
+
+        def submit(self, targets: Any) -> None:
+            self.targets = targets
+
+        def wait_ready(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    monkeypatch.setattr(jha, "_JakaControlThread", _RecordingThread)
     adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2"})
     adapter.connect()
-    with caplog.at_level("WARNING"):
-        adapter.send_action({"left_joints": [0.0] * 7})
-    assert "observation-only" in caplog.text
-    assert _FakeRC.instances[-1].calls == ["login"]
+    adapter.send_action(
+        {
+            "left_joints": [0.1] * 7,
+            "left_joints_6": [0.2] * 6,
+            "right_eef": [0.4, -0.5, 0.6, 0.0, 0.0, 0.0, 1.0],
+            "left_gripper": 0.25,
+        }
+    )
+    thread = adapter._control_thread
+    assert thread is not None and thread.started
+    assert thread.arm_counts == (7, 7)
+    assert thread.ext_axes == 4
+    assert thread.targets.left_joints == [0.1] * 7
+    assert thread.targets.right_eef == pytest.approx([0.4, -0.5, 0.6, 0.0, 0.0, 0.0])
+    assert thread.targets.grippers == {"left": 0.25}
+
+    adapter.disconnect()
+    assert thread.stopped
+
+
+def test_gripper_only_action_does_not_start_arm_control(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FailingThread:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise AssertionError("arm control must not start for a gripper-only action")
+
+    monkeypatch.setattr(jha, "_JakaControlThread", _FailingThread)
+    adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2"})
+    adapter.connect()
+    adapter.send_action({"left_gripper": 0.25})
+    assert adapter._control_thread is None
+
+
+def test_build_control_targets_rejects_bad_lengths_and_mixed_modes() -> None:
+    with pytest.raises(ValueError, match="joint count mismatch"):
+        jha._build_control_targets({"left_joints": [0.0] * 6}, (7, 7), 4)
+    with pytest.raises(ValueError, match="cannot send both"):
+        jha._build_control_targets(
+            {
+                "left_joints": [0.0] * 7,
+                "left_eef": [0.0] * 6,
+            },
+            (7, 7),
+            4,
+        )
+    with pytest.raises(ValueError, match="more than one pose"):
+        jha._build_control_targets(
+            {
+                "left_eef": [0.0] * 6,
+                "left_eef_quat": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            },
+            (7, 7),
+            4,
+        )
+    with pytest.raises(ValueError, match="no head axes"):
+        jha._build_control_targets({"head_joints": [0.0, 0.0]}, (7, 7), 4)
+
+
+def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
+    rc = _FakeRC("10.0.0.2")
+    rc.login()
+    seed = jha._ControlSeed(
+        left_joints=[0.0] * 7,
+        right_joints=[0.0] * 7,
+        left_eef=[0.0] * 6,
+        right_eef=[0.0] * 6,
+        ext=[0.0] * 4,
+    )
+    thread = jha._JakaControlThread(rc, (7, 7), 4, {}, lambda: seed)
+    thread._seed = seed
+    thread._initialize()
+    thread.submit(jha._build_control_targets({"left_joints": [1.0] * 7}, (7, 7), 4))
+    thread.step_once()
+
+    assert rc.calls[1:7] == [
+        "power_on",
+        "enable_robot",
+        "edg_init",
+        "servo_move_enable",
+        "servo_move_enable",
+        "servo_move_ext",
+    ]
+    servo = [call for call in rc.control_calls if call[0] == "edg_servo_j"][-1]
+    assert servo[4] == 0
+    assert servo[2] == jha.CONTROL_MOVE_MODE_ABS
+    assert servo[1][0] == pytest.approx(jha.MAX_JOINT_SPEED_RAD_S / jha.CONTROL_LOOP_HZ)
+    assert "edg_send" in rc.calls
+
+    thread.submit(
+        jha._build_control_targets(
+            {
+                "right_eef": [0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+                "body_joints": [0.5, math.radians(30.0), 0.0, 0.0],
+            },
+            (7, 7),
+            4,
+        )
+    )
+    thread.step_once()
+    pose = [call for call in rc.control_calls if call[0] == "edg_servo_p"][-1]
+    assert pose[4] == 1
+    assert pose[1][0] == pytest.approx(jha.MAX_EEF_LINEAR_SPEED_M_S / jha.CONTROL_LOOP_HZ * 1000.0)
+    ext = [call for call in rc.control_calls if call[0] == "edg_ext_servo_j"][-1]
+    assert ext[1] == jha.CONTROL_EXT_ALL
+    assert ext[2][0] == pytest.approx(jha.MAX_EXT_LINEAR_SPEED_M_S / jha.CONTROL_LOOP_HZ / 0.001)
+    assert ext[2][1] == pytest.approx(
+        math.degrees(jha.MAX_EXT_ANGULAR_SPEED_RAD_S / jha.CONTROL_LOOP_HZ)
+    )
+    assert "edg_send_with_ext" in rc.calls
+
+    thread._shutdown()
+    assert rc.calls.count("servo_move_enable") == 4
+    assert ("servo_move_ext", False) in rc.control_calls
 
 
 def test_ip_is_required() -> None:
@@ -328,8 +592,243 @@ def test_mock_adapter_returns_static_observation() -> None:
     assert observation["right"].shape == (480, 640, 3)
     assert observation["head"].dtype == np.uint8
     assert observation["camera_intrinsics"]["high"]["model"] == "already_rectified"
+    states = observation["end_effector_states"]
+    assert states["names"] == ["left_gripper", "right_gripper"]
+    assert states["position"] == pytest.approx([0.42, 0.58])
     adapter.send_action({"left_joints": [0.0] * 7})
     adapter.disconnect()
+
+
+# ---------------------------------------------------------------------------
+# HL gripper: read-only feedback
+# ---------------------------------------------------------------------------
+
+
+class _FakeSerial:
+    """Minimal Modbus-RTU slave for HL gripper reads (3) and opening writes (0x10)."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.writes: List[bytes] = []
+        self.written_openings_mm: List[float] = []
+        self.closed = False
+        self.ready_value = 5
+        self.opening_mm = 40.0
+        self._rx = bytearray()
+
+    def reset_input_buffer(self) -> None:
+        self._rx.clear()
+
+    def write(self, data: bytes) -> int:
+        frame = bytes(data)
+        self.writes.append(frame)
+        function = frame[1]
+        if function == 0x10:
+            assert len(frame) == 13
+            address, _, register, count, byte_count = struct.unpack(">BBHHB", frame[:7])
+            assert (address, register, count, byte_count) == (
+                1,
+                jha._HL_GRIPPER_TARGET_REGISTER,
+                2,
+                4,
+            )
+            assert frame[11:] == struct.pack("<H", jha._modbus_crc16(frame[:11]))
+            (mm,) = struct.unpack(">f", frame[7:11])
+            self.written_openings_mm.append(mm)
+            body = frame[:6]
+        elif function == 3:
+            assert len(frame) == 8
+            register = struct.unpack(">H", frame[2:4])[0]
+            if register == jha._HL_GRIPPER_READY_REGISTER:
+                payload = struct.pack(">H", self.ready_value)
+            elif register == jha._HL_GRIPPER_OPENING_REGISTER:
+                payload = struct.pack(">f", self.opening_mm)
+            else:
+                raise AssertionError(f"unexpected register read: 0x{register:04x}")
+            body = bytes([1, 3, len(payload)]) + payload
+        else:
+            raise AssertionError(f"unexpected function: {function}")
+        self._rx.extend(body + struct.pack("<H", jha._modbus_crc16(body)))
+        return len(frame)
+
+    def flush(self) -> None:
+        return None
+
+    def read(self, size: int) -> bytes:
+        if not self._rx:
+            return b""
+        out = bytes(self._rx[:size])
+        del self._rx[:size]
+        return out
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_modbus_crc16_matches_reference_frame() -> None:
+    assert jha._modbus_crc16(bytes.fromhex("010300000001")) == 0x0A84
+
+
+def test_gripper_settings_are_opt_in_and_require_port_when_enabled() -> None:
+    assert jha._parse_gripper_settings({}) == {}
+    assert jha._parse_gripper_settings(
+        {"grippers": {"left": {"enabled": False, "port": ""}}}
+    ) == {}
+    specs = jha._parse_gripper_settings(
+        {"grippers": {"left": {"enabled": True, "port": "COM7"}}}
+    )
+    assert specs == {"left": jha._GripperSpec(name="left", port="COM7")}
+    with pytest.raises(ValueError, match="port is required"):
+        jha._parse_gripper_settings({"grippers": {"left": {"enabled": True}}})
+    with pytest.raises(ValueError, match="enabled must be a boolean"):
+        jha._parse_gripper_settings({"grippers": {"left": {"enabled": "yes"}}})
+
+
+def test_hl_gripper_reads_ready_and_opening_with_read_only_modbus() -> None:
+    factory_calls: List[dict] = []
+    serials: List[_FakeSerial] = []
+
+    def factory(**kwargs: Any) -> _FakeSerial:
+        serial = _FakeSerial(**kwargs)
+        factory_calls.append(kwargs)
+        serials.append(serial)
+        return serial
+
+    gripper = jha._HLGripper(
+        jha._GripperSpec("left", "COM7"),
+        serial_factory=factory,
+        poll_interval_s=0.005,
+        stale_after_s=0.5,
+    )
+    try:
+        gripper.start()
+        assert gripper.latest() == pytest.approx(0.5)
+        assert factory_calls[0]["port"] == "COM7"
+        assert factory_calls[0]["baudrate"] == 115200
+        assert factory_calls[0]["exclusive"] is True
+    finally:
+        gripper.stop()
+
+    serial = serials[0]
+    assert serial.closed
+    assert serial.writes
+    assert {frame[1] for frame in serial.writes} == {3}
+    assert all(struct.unpack(">H", frame[2:4])[0] in {
+        jha._HL_GRIPPER_READY_REGISTER,
+        jha._HL_GRIPPER_OPENING_REGISTER,
+    } for frame in serial.writes)
+
+
+def test_hl_gripper_writes_opening_with_verified_modbus_response() -> None:
+    serials: List[_FakeSerial] = []
+
+    def factory(**kwargs: Any) -> _FakeSerial:
+        serial = _FakeSerial(**kwargs)
+        serials.append(serial)
+        return serial
+
+    gripper = jha._HLGripper(
+        jha._GripperSpec("left", "COM7"),
+        serial_factory=factory,
+        poll_interval_s=0.005,
+    )
+    try:
+        gripper.start()
+        gripper.write_opening(0.25)
+    finally:
+        gripper.stop()
+    serial = serials[0]
+    writes = [frame for frame in serial.writes if frame[1] == 0x10]
+    assert len(writes) == 1
+    assert serial.written_openings_mm == pytest.approx([0.25 * jha._HL_GRIPPER_TRAVEL_MM])
+
+
+def test_hl_gripper_startup_fails_when_not_ready() -> None:
+    serials: List[_FakeSerial] = []
+
+    def factory(**kwargs: Any) -> _FakeSerial:
+        serial = _FakeSerial(**kwargs)
+        serial.ready_value = 4
+        serials.append(serial)
+        return serial
+
+    gripper = jha._HLGripper(
+        jha._GripperSpec("right", "COM8"),
+        serial_factory=factory,
+        startup_timeout_s=0.02,
+    )
+    with pytest.raises(RuntimeError, match="not ready"):
+        gripper.start()
+    assert serials[0].closed
+    assert gripper._thread is None
+
+
+def test_hl_gripper_startup_rejects_out_of_range_opening() -> None:
+    serials: List[_FakeSerial] = []
+
+    def factory(**kwargs: Any) -> _FakeSerial:
+        serial = _FakeSerial(**kwargs)
+        serial.opening_mm = 81.0
+        serials.append(serial)
+        return serial
+
+    gripper = jha._HLGripper(
+        jha._GripperSpec("left", "COM7"),
+        serial_factory=factory,
+    )
+    with pytest.raises(RuntimeError, match="invalid opening"):
+        gripper.start()
+    assert serials[0].closed
+
+
+def test_real_adapter_starts_enabled_grippers_and_publishes_states(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FakeGripper:
+        instances: List["_FakeGripper"] = []
+
+        def __init__(self, spec: Any) -> None:
+            self.spec = spec
+            self.started = False
+            self.stopped = False
+            self.value: float | None = 0.42
+            _FakeGripper.instances.append(self)
+
+        def start(self) -> None:
+            self.started = True
+
+        def stop(self) -> None:
+            self.stopped = True
+
+        def latest(self) -> float | None:
+            if not self.started or self.stopped:
+                return None
+            return self.value
+
+    monkeypatch.setattr(jha, "_HLGripper", _FakeGripper)
+    adapter = jha.JakaHumanoidHardwareAdapter(
+        {
+            "ip": "10.0.0.2",
+            "grippers": {
+                "left": {"enabled": True, "port": "COM7"},
+                "right": {"enabled": False, "port": ""},
+            },
+        }
+    )
+    adapter.connect()
+    observation = adapter.get_observation()
+    states = observation["end_effector_states"]
+    assert states["names"] == ["left_gripper"]
+    assert states["position"] == pytest.approx([0.42])
+    gripper = _FakeGripper.instances[0]
+    assert gripper.spec == jha._GripperSpec("left", "COM7")
+    assert gripper.started
+    rc = _FakeRC.instances[-1]
+    assert rc.calls.count("login") == 1
+    assert not any(call in FORBIDDEN_CONTROL_CALLS for call in rc.calls)
+
+    adapter.disconnect()
+    assert gripper.stopped
 
 
 # ---------------------------------------------------------------------------
@@ -563,11 +1062,28 @@ def test_shipped_configs_validate_and_contain_no_state_or_alarm_channels(
         assert "topics" not in config["hardware"]
         assert "camera_streaming" not in config
         assert "teleop_to_device" not in config
-        # 下行映射必须存在（schema 要求 min_length=1），但不得指向真实动作
-        assert all(
-            rule.get("target") == "ignored_no_actions"
-            for rule in config["r2c_to_device"]["mappings"]
-        )
+        # 下行映射只覆盖关节/末端位姿/夹爪；不包含状态、告警通道。
+        targets = {rule.get("target") for rule in config["r2c_to_device"]["mappings"]}
+        assert targets == {
+            "left_joints",
+            "left_joints_6",
+            "right_joints",
+            "right_joints_6",
+            "body_joints",
+            "head_joints",
+            "left_eef",
+            "right_eef",
+            "left_gripper",
+            "right_gripper",
+        }
+        assert all(rule.get("required") is False for rule in config["r2c_to_device"]["mappings"])
+
+    real = _load_yaml(REAL_CONFIG)
+    assert real["hardware"]["config"]["grippers"]["left"]["enabled"] is False
+    assert real["hardware"]["config"]["grippers"]["right"]["enabled"] is False
+    mock = _load_yaml(MOCK_CONFIG)
+    assert mock["hardware"]["config"]["grippers"]["left"]["enabled"] is True
+    assert mock["hardware"]["config"]["grippers"]["right"]["enabled"] is True
 
 
 def test_mock_config_translates_observation_to_r2c(_hardware_types_known) -> None:
@@ -576,7 +1092,9 @@ def test_mock_config_translates_observation_to_r2c(_hardware_types_known) -> Non
 
     config = _load_yaml(MOCK_CONFIG)
     translator = ConfigurableDeviceTranslator.from_config(config)
-    adapter = jha.JakaHumanoidMockAdapter({})
+    adapter = jha.JakaHumanoidMockAdapter(
+        {"grippers": config["hardware"]["config"]["grippers"]}
+    )
     adapter.connect()
 
     observation = translator.device_to_r2c(adapter.get_observation())
@@ -586,14 +1104,41 @@ def test_mock_config_translates_observation_to_r2c(_hardware_types_known) -> Non
     assert list(observation.end_effector_poses.names) == ["left_ee", "right_ee"]
     assert len(observation.end_effector_poses.pose) == 2
     assert all(len(pose) == 7 for pose in observation.end_effector_poses.pose)
+    assert list(observation.end_effector_states.names) == [
+        "left_gripper",
+        "right_gripper",
+    ]
+    assert list(observation.end_effector_states.position) == pytest.approx([0.42, 0.58])
 
+    joint_position = [float(i) / 100.0 for i in range(20)]
+    left_pose = [0.1, 0.2, 0.3, 0.0, 0.0, 0.0, 1.0]
+    right_pose = [0.4, 0.5, 0.6, 0.0, 0.0, 0.0, 1.0]
     downstream = translator.r2c_to_device(
         {
             "joint_states": {
                 "names": list(jha.JAKA_HUMANOID_JOINT_NAMES),
-                "position": [0.0] * 20,
+                "position": joint_position,
+            },
+            "end_effector_poses": {
+                "left_ee": {"pose": left_pose},
+                "right_ee": {"pose": right_pose},
+            },
+            "end_effector_states": {
+                "names": ["left_gripper", "right_gripper"],
+                "position": [0.25, 0.75],
             },
             "extensions": {},
         }
     )
-    assert "ignored_no_actions" not in downstream or not downstream.get("ignored_no_actions")
+    assert downstream == {
+        "left_joints": pytest.approx(joint_position[:7]),
+        "left_joints_6": pytest.approx(joint_position[:6]),
+        "right_joints": pytest.approx(joint_position[7:14]),
+        "right_joints_6": pytest.approx(joint_position[7:13]),
+        "body_joints": pytest.approx(joint_position[14:18]),
+        "head_joints": pytest.approx(joint_position[18:20]),
+        "left_eef": pytest.approx(left_pose),
+        "right_eef": pytest.approx(right_pose),
+        "left_gripper": pytest.approx(0.25),
+        "right_gripper": pytest.approx(0.75),
+    }

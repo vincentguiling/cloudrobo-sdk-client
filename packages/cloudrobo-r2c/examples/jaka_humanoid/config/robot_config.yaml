@@ -1,17 +1,21 @@
 # 节卡（JAKA）人形机器人 K1/Kargo 真机 R2C 配置（cloudroboclient 统一入口）
 #
 # 接入范围：只接入【观测】，不接入告警、事件、state/current 状态上报、
-# 夹爪、导航或动作。适配器 connect() 只做 SDK login，不下发任何
+# 导航或动作。适配器 connect() 只做 SDK login，不下发任何
 # power_on / enable / servo / EDG 命令；也不请求控制器状态流。
+# 夹爪只通过串口只读反馈（见 hardware.config.grippers，默认关闭）。
 #
 # 观测内容：
-# - joint_states：左臂 + 右臂 + 外部轴；每臂 6 或 7 关节由 SDK 返回长度决定
+# - joint_states：左臂 + 右臂 + 外部轴；K1 Python 绑定每臂只返回 6 个时，
+#   适配器通过同一登录句柄的 C API get_robot_joint_position 补齐为 7+7。
 #   * K1 人形：7+7 臂 + 4 个身体/腰部轴 + 2 个头部轴 = 20 关节
 #   * Kargo：6+6 臂 + 4 个身体轴 = 16 关节（SDK 实际返回为准）
 #   名称 left_arm_j1..N, right_arm_j1..N, body_j1..j4[, head_j1..head_j2]；
 #   位置单位 m / rad
 # - end_effector_poses：left_ee / right_ee，7 维 [x,y,z,qx,qy,qz,qw]（m）
 #   若控制器不响应 kine_forward，这一项自动省略，joint_states 仍正常上报。
+# - end_effector_states：left_gripper / right_gripper，慧灵夹爪归一化开度 0~1
+#   （0 闭合，1 全开）；仅在对应 grippers 条目 enabled=true 且读到有效值时出现。
 # - 相机图像：head / left / right 三路 BGR 帧，由适配器用 OpenCV 采集并在
 #   上传前按下方 K/D 完成去畸变。上行元数据固定写
 #   model=already_rectified、distortion=[]；原始 K/D 只保留在本配置中。
@@ -26,7 +30,7 @@ schema_version: "v2.1"
 runtime:
   publish_hz: 15.0
   max_duration_s: 0.0
-  dry_run: true                      # 纯观测：动作永远不下发
+  dry_run: false                     # 下行控制：动作到达后下发
   action_response_timeout_s: 3.0
   action_response_timeout_initial_s: 3.0
   action_response_timeout_backoff: 3.0
@@ -85,6 +89,16 @@ hardware:
               [0.0, 0.0, 1.0]]
           model: "inverse_brown_conrady"
           distortion: [-0.05574048, 0.06249798, 0.00004841, 0.00047608, -0.02152999]
+    # 慧灵（HL）夹爪只读反馈：Modbus-RTU 115200 8N1，只读 0x0040/0x0042，
+    # 不提供写寄存器能力。默认关闭，避免无人值守时擅自打开串口；启用前请确认
+    # 实际串口（Linux 如 /dev/ttyUSB0，Windows 如 COM3）并安装 pyserial>=3.5。
+    grippers:
+      left:
+        enabled: false
+        port: ""
+      right:
+        enabled: false
+        port: ""
 
 translator:
   type: "configurable"
@@ -104,6 +118,13 @@ device_to_r2c:
       required: false
     - target_key: "end_effector_poses.pose"
       source_path: "end_effector_poses.pose"
+      required: false
+    # 夹爪开度只读反馈：默认 grippers 关闭时整项省略，不阻塞其他观测。
+    - target_key: "end_effector_states.names"
+      source_path: "end_effector_states.names"
+      required: false
+    - target_key: "end_effector_states.position"
+      source_path: "end_effector_states.position"
       required: false
 
     # ── 相机标定元数据（图像已在适配器内去畸变）─────────────────────
@@ -187,11 +208,51 @@ device_to_r2c:
       transforms: ndarray_to_jpeg
       required: false
 
-# ── 下行：仅保留 schema 要求的映射，实际不驱动任何设备 ────────────────
-# source 字段在 R2C 动作中不存在，因此不会产生任何发送给适配器的 action；
-# 即使有动作到达，adapter.send_action() 也只记录 warning 并忽略。
+# ── 下行：R2C action step → adapter.send_action() 入参 ────────────────
+# 关节组按 joint_states.names 匹配；6-DoF（Kargo）和 7-DoF（K1）分别映射到
+# *_joints_6 / *_joints，适配器按控制器实际关节数选用对应组。末端位姿直接
+# 使用观测里的 7 维 xyz+四元数；适配器也接受 6 维 xyzrpy。
 r2c_to_device:
   mappings:
-    - target: "ignored_no_actions"
-      source: "extensions.jaka_humanoid_no_actions"
+    - target: "left_joints"
+      source: "joint_states.position"
+      source_name_ref: ["left_arm_j1", "left_arm_j2", "left_arm_j3", "left_arm_j4",
+                        "left_arm_j5", "left_arm_j6", "left_arm_j7"]
+      required: false
+    - target: "left_joints_6"
+      source: "joint_states.position"
+      source_name_ref: ["left_arm_j1", "left_arm_j2", "left_arm_j3", "left_arm_j4",
+                        "left_arm_j5", "left_arm_j6"]
+      required: false
+    - target: "right_joints"
+      source: "joint_states.position"
+      source_name_ref: ["right_arm_j1", "right_arm_j2", "right_arm_j3", "right_arm_j4",
+                        "right_arm_j5", "right_arm_j6", "right_arm_j7"]
+      required: false
+    - target: "right_joints_6"
+      source: "joint_states.position"
+      source_name_ref: ["right_arm_j1", "right_arm_j2", "right_arm_j3", "right_arm_j4",
+                        "right_arm_j5", "right_arm_j6"]
+      required: false
+    - target: "body_joints"
+      source: "joint_states.position"
+      source_name_ref: ["body_j1", "body_j2", "body_j3", "body_j4"]
+      required: false
+    - target: "head_joints"
+      source: "joint_states.position"
+      source_name_ref: ["head_j1", "head_j2"]
+      required: false
+    - target: "left_eef"
+      source: "end_effector_poses.left_ee.pose"
+      required: false
+    - target: "right_eef"
+      source: "end_effector_poses.right_ee.pose"
+      required: false
+    - target: "left_gripper"
+      source: "end_effector_states.position"
+      source_name_ref: "left_gripper"
+      required: false
+    - target: "right_gripper"
+      source: "end_effector_states.position"
+      source_name_ref: "right_gripper"
       required: false
