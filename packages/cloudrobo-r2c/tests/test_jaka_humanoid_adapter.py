@@ -383,15 +383,19 @@ def test_jaka_c_reader_passes_handle_pointer_and_reads_fk(monkeypatch: pytest.Mo
         def __call__(self, *args: Any) -> Any:
             return self.impl(*args)
 
+    def _handle_value(handle: Any) -> int:
+        obj = getattr(handle, "_obj", handle)
+        return int(obj.value)
+
     def get_joints(handle: Any, dual_ptr: Any) -> int:
-        calls.append(("joints", handle.value))
+        calls.append(("joints", _handle_value(handle)))
         dual = dual_ptr._obj
         dual.left_joint_pos.jVal[:] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
         dual.right_joint_pos.jVal[:] = [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6, -0.7]
         return 0
 
     def kine(handle: Any, robot_id: int, joint_ptr: Any, pose_ptr: Any) -> int:
-        calls.append(("fk", handle.value, robot_id, list(joint_ptr._obj.jVal)))
+        calls.append(("fk", _handle_value(handle), robot_id, list(joint_ptr._obj.jVal)))
         pose = pose_ptr._obj
         pose.tran.x = 100.0
         pose.tran.y = -200.0

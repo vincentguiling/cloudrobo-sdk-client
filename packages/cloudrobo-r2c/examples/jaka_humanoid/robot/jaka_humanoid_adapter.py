@@ -552,14 +552,14 @@ class _JakaDualJointReader:
             self._lib = ctypes.CDLL(self._library_path)
         self._fn = self._lib.get_robot_joint_position
         self._fn.argtypes = [
-            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_int),
             ctypes.POINTER(_CDualJointValue),
         ]
         self._fn.restype = ctypes.c_int
         self._fk_fn = getattr(self._lib, "kine_forward_with_robot", None)
         if self._fk_fn is not None:
             self._fk_fn.argtypes = [
-                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int),
                 ctypes.c_int,
                 ctypes.POINTER(_CJointValue),
                 ctypes.POINTER(_CCartesianPose),
@@ -570,7 +570,7 @@ class _JakaDualJointReader:
         if not isinstance(handle, int) or handle < 0:
             raise RuntimeError(f"invalid JAKA control handle: {handle!r}")
         dual = _CDualJointValue()
-        ret = self._fn(ctypes.c_void_p(handle), ctypes.byref(dual))
+        ret = self._fn(ctypes.byref(ctypes.c_int(handle)), ctypes.byref(dual))
         if ret != 0:
             raise RuntimeError(f"JAKA C API get_robot_joint_position failed: ret={ret}")
         left = [float(v) for v in dual.left_joint_pos.jVal]
@@ -595,7 +595,7 @@ class _JakaDualJointReader:
             joint.jVal[index] = float(value)
         pose = _CCartesianPose()
         ret = self._fk_fn(
-            ctypes.c_void_p(handle),
+            ctypes.byref(ctypes.c_int(handle)),
             int(robot_id),
             ctypes.byref(joint),
             ctypes.byref(pose),
