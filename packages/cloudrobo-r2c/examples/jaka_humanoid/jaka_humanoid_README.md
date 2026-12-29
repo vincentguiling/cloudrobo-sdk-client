@@ -6,7 +6,9 @@
 **接入范围仅限观测**：不接入告警、事件、`state/current` 状态上报、夹爪、
 导航或动作。相机在观测范围内：适配器用 OpenCV 采集三路相机，并在上传前
 按配置的内参 `K` / 畸变参数 `D` 完成去畸变；上行元数据固定写
-`model="already_rectified"`、`distortion=[]`。适配器 `connect()` 只做
+`model="already_rectified"`、`distortion=[]`。相机采集默认关闭
+（`hardware.config.camera_enabled: false`），避免默认占用相机设备；设为
+`true` 才打开相机并上传图像/元数据。适配器 `connect()` 只做
 SDK `login()`，不下发 `power_on` / `enable_robot` / `servo_move_enable` /
 `edg_init` 等任何控制命令；`send_action()` 收到动作只记录 warning 并忽略。
 
@@ -100,18 +102,22 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
 - `runtime.dry_run: true` 固定开启，`keyboard_control.enabled: false`。
 - 不配置 `hardware.topics`（因此不产生 `state/current`）、`camera_streaming`、
   `teleop_to_device` 或告警/事件规则。
+- `hardware.config.camera_enabled`：相机启动开关，**默认 `false`**。为
+  `false` 时 `connect()` 不解析/不打开任何相机，也不上传图像和
+  `intrinsics_cam_*` 元数据；设为 `true` 时必须配置 `hardware.config.cameras`。
 - `hardware.config.cameras` 声明三路相机的 `serial`、输出 `width`/`height`、
   `fps` 和 `calibration.K` / `calibration.model` / `calibration.distortion`。
   `serial` 在 Linux 下匹配 `/dev/v4l/by-id/*<serial>*`；Windows 现场需为每路
   增加 `source: <OpenCV 设备号或路径>`（如 0/1/2）。
 - 去畸变在适配器内完成（`cv2.initUndistortRectifyMap` + `cv2.remap`），
-  上行元数据的 `K`/`hw` 与 `hardware.config.cameras` 一致，`model` 固定为
-  `already_rectified`、`distortion` 固定为空数组；配置文件中的两处标定由
-  单元测试校验一致性，修改标定时需同步修改并更新 `robot_mock_config.yaml`。
+  上传的 `K`/`hw` 由适配器根据实际相机标定生成，`model` 固定为
+  `already_rectified`、`distortion` 固定为空数组；`robot_config.yaml` 与
+  `robot_mock_config.yaml` 共用同一套 `cameras` 标定，由单元测试校验。
 - 相机需安装 OpenCV（core 的 `client` extra 已包含
-  `opencv-python-headless`）。`cameras` 为空时适配器不启动相机；配置了相机
-  但打开失败或 3 秒内无首帧时，`connect()` 会报错并清理已启动的相机与 SDK
-  会话。
+  `opencv-python-headless`）。`camera_enabled: true` 且相机打开失败或 3 秒内
+  无首帧时，`connect()` 会报错并清理已启动的相机与 SDK 会话。
+- 相机设备是独占的：同一时刻只能被一个进程打开；需要并行运行多个客户端时，
+  只让一个进程开启 `camera_enabled`，其他进程保持默认 `false`。
 - `r2c_to_device.mappings` 必须至少一条（schema 要求），配置中使用不存在
   的 `extensions.jaka_humanoid_no_actions` 源字段，实际不会生成任何动作；
   即使动作到达，`send_action()` 也只记录 warning。
@@ -136,3 +142,6 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
 - 畸变模型支持 `rational_polynomial`（8 系数）、`inverse_brown_conrady` /
   `brown_conrady` / `plumb_bob`（4/5/8 系数）；模型不匹配或参数长度不符会在
   配置加载时直接报错。标定为静态配置，不支持运行时更新。
+- 机器人本体：适配器只调用一次 `login()`、`disconnect()` 时 `logout()`，
+  不主动抢占或踢掉其他连接。SDK V2.3.4_DUAL 文档未定义多客户端同时登录同一
+  控制器时的控制权/抢占语义，未做现场验证；建议同一控制器只运行一个客户端。

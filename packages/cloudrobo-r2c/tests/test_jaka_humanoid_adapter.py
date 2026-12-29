@@ -283,7 +283,8 @@ def test_sdk_candidates_prefer_current_platform(tmp_path: Path) -> None:
 
 
 def test_mock_adapter_returns_static_observation() -> None:
-    adapter = jha.JakaHumanoidMockAdapter({})
+    config = _load_yaml(MOCK_CONFIG)
+    adapter = jha.JakaHumanoidMockAdapter(config["hardware"]["config"])
     adapter.connect()
     observation = adapter.get_observation()
     assert len(observation["joint_states"]["names"]) == 20
@@ -294,6 +295,7 @@ def test_mock_adapter_returns_static_observation() -> None:
     assert observation["left"].shape == (480, 640, 3)
     assert observation["right"].shape == (480, 640, 3)
     assert observation["head"].dtype == np.uint8
+    assert observation["camera_intrinsics"]["high"]["model"] == "already_rectified"
     adapter.send_action({"left_joints": [0.0] * 7})
     adapter.disconnect()
 
@@ -392,7 +394,11 @@ def test_connect_starts_cameras_and_publishes_rectified_frame(
     fake_cv2 = _FakeCv2()
     monkeypatch.setattr(jha, "_load_cv2", lambda: fake_cv2)
     adapter = jha.JakaHumanoidHardwareAdapter(
-        {"ip": "10.0.0.2", "cameras": {"left": _LEFT_CAMERA_CONFIG}}
+        {
+            "ip": "10.0.0.2",
+            "camera_enabled": True,
+            "cameras": {"left": _LEFT_CAMERA_CONFIG},
+        }
     )
     adapter.connect()
     try:
@@ -432,6 +438,7 @@ def test_camera_open_failure_cleans_up_cameras_and_logs_out(
     adapter = jha.JakaHumanoidHardwareAdapter(
         {
             "ip": "10.0.0.2",
+            "camera_enabled": True,
             "cameras": {
                 "head": dict(_LEFT_CAMERA_CONFIG, source=0),
                 "left": dict(_LEFT_CAMERA_CONFIG, source=1),
@@ -469,7 +476,11 @@ def test_capture_retries_after_camera_read_failure(
     fake_cv2 = _RetryCv2()
     monkeypatch.setattr(jha, "_load_cv2", lambda: fake_cv2)
     adapter = jha.JakaHumanoidHardwareAdapter(
-        {"ip": "10.0.0.2", "cameras": {"left": _LEFT_CAMERA_CONFIG}}
+        {
+            "ip": "10.0.0.2",
+            "camera_enabled": True,
+            "cameras": {"left": _LEFT_CAMERA_CONFIG},
+        }
     )
     adapter.connect()
     try:
@@ -477,6 +488,26 @@ def test_capture_retries_after_camera_read_failure(
         assert fake_cv2.instances[0].reads >= 2
     finally:
         adapter.disconnect()
+
+
+def test_cameras_disabled_by_default(_fake_sdk, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_cv2 = _FakeCv2()
+    monkeypatch.setattr(jha, "_load_cv2", lambda: fake_cv2)
+    adapter = jha.JakaHumanoidHardwareAdapter(
+        {"ip": "10.0.0.2", "cameras": {"left": _LEFT_CAMERA_CONFIG}}
+    )
+    assert adapter._camera_enabled is False
+    assert adapter._camera_specs == {}
+    adapter.connect()
+    try:
+        observation = adapter.get_observation()
+        assert "left" not in observation
+        assert "camera_intrinsics" not in observation
+        assert fake_cv2.instances == []
+        assert _FakeRC.instances[-1].calls[0] == "login"
+    finally:
+        adapter.disconnect()
+    assert _FakeRC.instances[-1].calls[-1] == "logout"
 
 
 # ---------------------------------------------------------------------------

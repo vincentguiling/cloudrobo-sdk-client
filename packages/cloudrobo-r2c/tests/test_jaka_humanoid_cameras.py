@@ -128,6 +128,7 @@ def test_shipped_configs_validate_with_cameras(_hardware_types_known) -> None:
 
 def test_real_config_contains_station_2_calibrations_and_rectified_metadata() -> None:
     config = _load_yaml(REAL_CONFIG)
+    assert config["hardware"]["config"]["camera_enabled"] is False
     cameras = config["hardware"]["config"]["cameras"]
     assert set(cameras) == set(EXPECTED_CAMERAS)
 
@@ -144,16 +145,21 @@ def test_real_config_contains_station_2_calibrations_and_rectified_metadata() ->
         np.testing.assert_allclose(calibration["distortion"], expected["distortion"])
         assert len(calibration["distortion"]) == len(expected["distortion"])
 
+        intrinsics_key = expected["extension_name"].removeprefix("cam_")
         prefix = f"extensions.intrinsics_{expected['extension_name']}_"
-        np.testing.assert_allclose(rules[f"{prefix}K"]["source_value"], expected["K"])
-        assert rules[f"{prefix}K"]["extension"] == {"dtype": "FLOAT64", "shape": [3, 3]}
-        assert rules[f"{prefix}hw"]["source_value"] == [expected["height"], expected["width"]]
-        assert rules[f"{prefix}hw"]["extension"] == {"dtype": "INT32", "shape": [2]}
-        assert rules[f"{prefix}model"]["source_value"] == "already_rectified"
-        assert rules[f"{prefix}model"]["extension"]["dtype"] == "STRING"
-        assert rules[f"{prefix}distortion"]["source_value"] == []
-        assert rules[f"{prefix}distortion"]["extension"] == {"dtype": "FLOAT64", "shape": [0]}
-        assert expected["serial"] in rules[f"{prefix}provenance"]["source_value"]
+        fields = {
+            "K": ("FLOAT64", [3, 3]),
+            "hw": ("INT32", [2]),
+            "model": ("STRING", []),
+            "distortion": ("FLOAT64", [0]),
+            "provenance": ("STRING", []),
+        }
+        for field, (dtype, shape) in fields.items():
+            rule = rules[f"{prefix}{field}"]
+            assert rule["source_path"] == f"camera_intrinsics.{intrinsics_key}.{field}"
+            assert rule["extension"] == {"dtype": dtype, "shape": shape}
+            assert "source_value" not in rule
+            assert rule["required"] is False
 
     image_rules = _image_rules(config)
     assert {key: rule["source_path"] for key, rule in image_rules.items()} == {
@@ -165,25 +171,23 @@ def test_real_config_contains_station_2_calibrations_and_rectified_metadata() ->
 
 
 def test_mock_config_matches_real_rectified_metadata_and_images() -> None:
-    real_rules = _extension_rules(_load_yaml(REAL_CONFIG))
-    mock_rules = _extension_rules(_load_yaml(MOCK_CONFIG))
-    real_data_rules = {
-        key: rule for key, rule in real_rules.items() if not key.endswith("_provenance")
-    }
-    assert set(mock_rules) == set(real_data_rules)
-    for key, real_rule in real_data_rules.items():
-        mock_rule = mock_rules[key]
-        assert mock_rule["source_value"] == real_rule["source_value"]
-        assert mock_rule["extension"] == real_rule["extension"]
-        assert key.endswith(("_K", "_hw", "_model", "_distortion"))
-    assert _image_rules(_load_yaml(MOCK_CONFIG)) == _image_rules(_load_yaml(REAL_CONFIG))
-    assert "cameras" not in _load_yaml(MOCK_CONFIG)["hardware"].get("config", {})
-    assert "cameras" in _load_yaml(REAL_CONFIG)["hardware"]["config"]
+    real_config = _load_yaml(REAL_CONFIG)
+    mock_config = _load_yaml(MOCK_CONFIG)
+    assert real_config["hardware"]["config"]["camera_enabled"] is False
+    mock_hw = mock_config["hardware"]["config"]
+    assert mock_hw["camera_enabled"] is True
+    assert mock_hw["cameras"] == real_config["hardware"]["config"]["cameras"]
+    assert _extension_rules(mock_config) == _extension_rules(real_config)
+    assert _image_rules(mock_config) == _image_rules(real_config)
 
 
 def test_adapter_parses_shipped_camera_configs() -> None:
-    cameras = _load_yaml(REAL_CONFIG)["hardware"]["config"]["cameras"]
-    adapter = jha.JakaHumanoidHardwareAdapter({"ip": "127.0.0.1", "cameras": cameras})
+    cfg = _load_yaml(REAL_CONFIG)["hardware"]["config"]
+    cameras = cfg["cameras"]
+    adapter = jha.JakaHumanoidHardwareAdapter(
+        {"ip": "127.0.0.1", "camera_enabled": True, "cameras": cameras}
+    )
+    assert adapter._camera_enabled is True
     assert set(adapter._camera_specs) == set(EXPECTED_CAMERAS)
     for name, expected in EXPECTED_CAMERAS.items():
         spec = adapter._camera_specs[name]
@@ -196,6 +200,35 @@ def test_adapter_parses_shipped_camera_configs() -> None:
         np.testing.assert_allclose(spec.k, expected["K"])
         np.testing.assert_allclose(spec.distortion, expected["distortion"])
         assert spec.model == expected["model"]
+
+    metadata = jha._camera_intrinsics_from_specs(adapter._camera_specs)
+    for expected in EXPECTED_CAMERAS.values():
+        key = expected["extension_name"].removeprefix("cam_")
+        entry = metadata[key]
+        np.testing.assert_allclose(entry["K"], expected["K"])
+        assert entry["hw"] == [expected["height"], expected["width"]]
+        assert entry["model"] == "already_rectified"
+        assert entry["distortion"] == []
+        assert expected["serial"] in entry["provenance"]
+        assert expected["model"] in entry["provenance"]
+
+    disabled = jha.JakaHumanoidHardwareAdapter({"ip": "127.0.0.1", "cameras": cameras})
+    assert disabled._camera_enabled is False
+    assert disabled._camera_specs == {}
+    with pytest.raises(ValueError, match="requires hardware.config.cameras"):
+        jha.JakaHumanoidHardwareAdapter({"ip": "127.0.0.1", "camera_enabled": "true"})
+
+
+def test_camera_enabled_flag_parsing() -> None:
+    assert jha._parse_camera_enabled(None) is False
+    assert jha._parse_camera_enabled(False) is False
+    assert jha._parse_camera_enabled("false") is False
+    assert jha._parse_camera_enabled(0) is False
+    assert jha._parse_camera_enabled(True) is True
+    assert jha._parse_camera_enabled("true") is True
+    assert jha._parse_camera_enabled(1) is True
+    with pytest.raises(ValueError, match="must be a boolean"):
+        jha._parse_camera_enabled("maybe")
 
 
 @pytest.mark.parametrize(
@@ -293,7 +326,7 @@ def test_mock_translator_publishes_camera_images_and_rectified_metadata(
 
     config = _load_yaml(MOCK_CONFIG)
     translator = ConfigurableDeviceTranslator.from_config(config)
-    adapter = jha.JakaHumanoidMockAdapter({})
+    adapter = jha.JakaHumanoidMockAdapter(config["hardware"]["config"])
     adapter.connect()
     observation = translator.device_to_r2c(adapter.get_observation())
 
@@ -316,3 +349,23 @@ def test_mock_translator_publishes_camera_images_and_rectified_metadata(
         assert distortion.shape == [0]
         assert distortion.data == b""
         assert distortion.to_ndarray().shape == (0,)
+
+
+def test_mock_cameras_default_off_omit_images_and_metadata(
+    _hardware_types_known,
+) -> None:
+    from cloudrobo_r2c.translators.device_translator import ConfigurableDeviceTranslator
+
+    config = _load_yaml(MOCK_CONFIG)
+    translator = ConfigurableDeviceTranslator.from_config(config)
+    adapter = jha.JakaHumanoidMockAdapter({})
+    adapter.connect()
+    raw = adapter.get_observation()
+    assert "head" not in raw
+    assert "left" not in raw
+    assert "right" not in raw
+    assert "camera_intrinsics" not in raw
+
+    observation = translator.device_to_r2c(raw)
+    assert not observation.images.color
+    assert not any(key.startswith("intrinsics_") for key in observation.extensions)

@@ -45,8 +45,11 @@ hardware:
     # SDK V2.3.4_DUAL 交付根目录；其下 lib/<arch>/python3/jkrc*.so 被懒加载。
     sdk_root: "D:/CloudRobo/cloudrobo-sdk-client/SDK V2.3.4_DUAL"
     ip: "192.168.1.101"              # 现场按实际控制器 IP 修改
+    # 相机启动开关：默认 false，connect() 不会打开/占用任何相机设备。
+    # 设为 true 后才按 cameras 采集、去畸变并上传图像与 intrinsics 元数据。
+    camera_enabled: false
     # 工位 2 相机标定（2026-12-28 现场提供）。width/height 是去畸变输出尺寸，
-    # 输入帧尺寸不同会先缩放；K/D 同时用于下方 already_rectified 元数据。
+    # 输入帧尺寸不同会先缩放；K/D 同时用于本地去畸变和上传的 already_rectified 元数据。
     cameras:
       head:
         serial: "CPAMC5200V2"
@@ -104,69 +107,69 @@ device_to_r2c:
       required: false
 
     # ── 相机标定元数据（图像已在适配器内去畸变）─────────────────────
-    # K/hw 为去畸变后的输出内参和尺寸；model 固定 already_rectified，
-    # distortion 固定为空数组（shape [0]）。K/D 必须与 hardware.config.cameras
-    # 保持一致（tests/test_jaka_humanoid_cameras.py 校验）。
+    # 适配器仅在 camera_enabled=true 且相机启动后输出 camera_intrinsics；
+    # required=false 保证关闭相机时这些字段和图像都不上传。K/hw 描述去畸变
+    # 后的输出；model 固定 already_rectified，distortion 固定为空数组。
     - target_key: "extensions.intrinsics_cam_high_K"
-      source_value: [[607.947632, 0.0, 642.557617], [0.0, 607.988831, 368.331146], [0.0, 0.0, 1.0]]
+      source_path: "camera_intrinsics.high.K"
       extension: { dtype: FLOAT64, shape: [3, 3] }
       required: false
     - target_key: "extensions.intrinsics_cam_high_hw"
-      source_value: [720, 1280]
+      source_path: "camera_intrinsics.high.hw"
       extension: { dtype: INT32, shape: [2] }
       required: false
     - target_key: "extensions.intrinsics_cam_high_model"
-      source_value: "already_rectified"
+      source_path: "camera_intrinsics.high.model"
       extension: { dtype: STRING, shape: [] }
       required: false
     - target_key: "extensions.intrinsics_cam_high_distortion"
-      source_value: []
+      source_path: "camera_intrinsics.high.distortion"
       extension: { dtype: FLOAT64, shape: [0] }
       required: false
     - target_key: "extensions.intrinsics_cam_high_provenance"
-      source_value: "jaka_humanoid station 2 head CPAMC5200V2; rectified in adapter"
+      source_path: "camera_intrinsics.high.provenance"
       extension: { dtype: STRING, shape: [] }
       required: false
 
     - target_key: "extensions.intrinsics_cam_left_wrist_K"
-      source_value: [[393.591583, 0.0, 324.896057], [0.0, 393.027588, 234.528015], [0.0, 0.0, 1.0]]
+      source_path: "camera_intrinsics.left_wrist.K"
       extension: { dtype: FLOAT64, shape: [3, 3] }
       required: false
     - target_key: "extensions.intrinsics_cam_left_wrist_hw"
-      source_value: [480, 640]
+      source_path: "camera_intrinsics.left_wrist.hw"
       extension: { dtype: INT32, shape: [2] }
       required: false
     - target_key: "extensions.intrinsics_cam_left_wrist_model"
-      source_value: "already_rectified"
+      source_path: "camera_intrinsics.left_wrist.model"
       extension: { dtype: STRING, shape: [] }
       required: false
     - target_key: "extensions.intrinsics_cam_left_wrist_distortion"
-      source_value: []
+      source_path: "camera_intrinsics.left_wrist.distortion"
       extension: { dtype: FLOAT64, shape: [0] }
       required: false
     - target_key: "extensions.intrinsics_cam_left_wrist_provenance"
-      source_value: "jaka_humanoid station 2 left wrist 260322274263; rectified in adapter"
+      source_path: "camera_intrinsics.left_wrist.provenance"
       extension: { dtype: STRING, shape: [] }
       required: false
 
     - target_key: "extensions.intrinsics_cam_right_wrist_K"
-      source_value: [[393.057495, 0.0, 319.840363], [0.0, 392.535309, 231.808304], [0.0, 0.0, 1.0]]
+      source_path: "camera_intrinsics.right_wrist.K"
       extension: { dtype: FLOAT64, shape: [3, 3] }
       required: false
     - target_key: "extensions.intrinsics_cam_right_wrist_hw"
-      source_value: [480, 640]
+      source_path: "camera_intrinsics.right_wrist.hw"
       extension: { dtype: INT32, shape: [2] }
       required: false
     - target_key: "extensions.intrinsics_cam_right_wrist_model"
-      source_value: "already_rectified"
+      source_path: "camera_intrinsics.right_wrist.model"
       extension: { dtype: STRING, shape: [] }
       required: false
     - target_key: "extensions.intrinsics_cam_right_wrist_distortion"
-      source_value: []
+      source_path: "camera_intrinsics.right_wrist.distortion"
       extension: { dtype: FLOAT64, shape: [0] }
       required: false
     - target_key: "extensions.intrinsics_cam_right_wrist_provenance"
-      source_value: "jaka_humanoid station 2 right wrist 260322275926; rectified in adapter"
+      source_path: "camera_intrinsics.right_wrist.provenance"
       extension: { dtype: STRING, shape: [] }
       required: false
 

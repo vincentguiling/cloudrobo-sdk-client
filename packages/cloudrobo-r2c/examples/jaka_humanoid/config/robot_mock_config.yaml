@@ -24,7 +24,46 @@ runtime:
 
 hardware:
   type: "jaka_humanoid_mock"
-  config: {}                         # mock 不需要 ip / sdk_root
+  config:
+    # mock 用合成帧，不占用真实相机；显式开启以验证完整相机观测链路。
+    camera_enabled: true
+    # 与 robot_config.yaml 同一套去畸变前标定；mock 只用于生成
+    # already_rectified 元数据，不对合成帧做畸变/去畸变。
+    cameras:
+      head:
+        serial: "CPAMC5200V2"
+        width: 1280
+        height: 720
+        fps: 30
+        calibration:
+          K: [[607.947632, 0.0, 642.557617],
+              [0.0, 607.988831, 368.331146],
+              [0.0, 0.0, 1.0]]
+          model: "rational_polynomial"
+          distortion: [-0.97617090, 0.41426277, -0.00063420, -0.00011006,
+                       -0.04049711, -0.96010882, 0.39113057, -0.03142101]
+      left:
+        serial: "260322274263"
+        width: 640
+        height: 480
+        fps: 30
+        calibration:
+          K: [[393.591583, 0.0, 324.896057],
+              [0.0, 393.027588, 234.528015],
+              [0.0, 0.0, 1.0]]
+          model: "inverse_brown_conrady"
+          distortion: [-0.05270296, 0.05535881, 0.00017910, 0.00119864, -0.01840831]
+      right:
+        serial: "260322275926"
+        width: 640
+        height: 480
+        fps: 30
+        calibration:
+          K: [[393.057495, 0.0, 319.840363],
+              [0.0, 392.535309, 231.808304],
+              [0.0, 0.0, 1.0]]
+          model: "inverse_brown_conrady"
+          distortion: [-0.05574048, 0.06249798, 0.00004841, 0.00047608, -0.02152999]
 
 translator:
   type: "configurable"
@@ -43,54 +82,68 @@ device_to_r2c:
       source_path: "end_effector_poses.pose"
       required: false
 
-    # 图像为合成已去畸变帧；元数据与真机配置同契约。
+    # 图像为合成已去畸变帧；元数据与真机配置同契约，随 camera_enabled 开关出现。
     - target_key: "extensions.intrinsics_cam_high_K"
-      source_value: [[607.947632, 0.0, 642.557617], [0.0, 607.988831, 368.331146], [0.0, 0.0, 1.0]]
+      source_path: "camera_intrinsics.high.K"
       extension: { dtype: FLOAT64, shape: [3, 3] }
       required: false
     - target_key: "extensions.intrinsics_cam_high_hw"
-      source_value: [720, 1280]
+      source_path: "camera_intrinsics.high.hw"
       extension: { dtype: INT32, shape: [2] }
       required: false
     - target_key: "extensions.intrinsics_cam_high_model"
-      source_value: "already_rectified"
+      source_path: "camera_intrinsics.high.model"
       extension: { dtype: STRING, shape: [] }
       required: false
     - target_key: "extensions.intrinsics_cam_high_distortion"
-      source_value: []
+      source_path: "camera_intrinsics.high.distortion"
       extension: { dtype: FLOAT64, shape: [0] }
       required: false
+    - target_key: "extensions.intrinsics_cam_high_provenance"
+      source_path: "camera_intrinsics.high.provenance"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+
     - target_key: "extensions.intrinsics_cam_left_wrist_K"
-      source_value: [[393.591583, 0.0, 324.896057], [0.0, 393.027588, 234.528015], [0.0, 0.0, 1.0]]
+      source_path: "camera_intrinsics.left_wrist.K"
       extension: { dtype: FLOAT64, shape: [3, 3] }
       required: false
     - target_key: "extensions.intrinsics_cam_left_wrist_hw"
-      source_value: [480, 640]
+      source_path: "camera_intrinsics.left_wrist.hw"
       extension: { dtype: INT32, shape: [2] }
       required: false
     - target_key: "extensions.intrinsics_cam_left_wrist_model"
-      source_value: "already_rectified"
+      source_path: "camera_intrinsics.left_wrist.model"
       extension: { dtype: STRING, shape: [] }
       required: false
     - target_key: "extensions.intrinsics_cam_left_wrist_distortion"
-      source_value: []
+      source_path: "camera_intrinsics.left_wrist.distortion"
       extension: { dtype: FLOAT64, shape: [0] }
       required: false
+    - target_key: "extensions.intrinsics_cam_left_wrist_provenance"
+      source_path: "camera_intrinsics.left_wrist.provenance"
+      extension: { dtype: STRING, shape: [] }
+      required: false
+
     - target_key: "extensions.intrinsics_cam_right_wrist_K"
-      source_value: [[393.057495, 0.0, 319.840363], [0.0, 392.535309, 231.808304], [0.0, 0.0, 1.0]]
+      source_path: "camera_intrinsics.right_wrist.K"
       extension: { dtype: FLOAT64, shape: [3, 3] }
       required: false
     - target_key: "extensions.intrinsics_cam_right_wrist_hw"
-      source_value: [480, 640]
+      source_path: "camera_intrinsics.right_wrist.hw"
       extension: { dtype: INT32, shape: [2] }
       required: false
     - target_key: "extensions.intrinsics_cam_right_wrist_model"
-      source_value: "already_rectified"
+      source_path: "camera_intrinsics.right_wrist.model"
       extension: { dtype: STRING, shape: [] }
       required: false
     - target_key: "extensions.intrinsics_cam_right_wrist_distortion"
-      source_value: []
+      source_path: "camera_intrinsics.right_wrist.distortion"
       extension: { dtype: FLOAT64, shape: [0] }
+      required: false
+    - target_key: "extensions.intrinsics_cam_right_wrist_provenance"
+      source_path: "camera_intrinsics.right_wrist.provenance"
+      extension: { dtype: STRING, shape: [] }
       required: false
 
     - target_key: "images.color.front"

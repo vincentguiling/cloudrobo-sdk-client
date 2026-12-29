@@ -14,11 +14,14 @@ The only SDK calls after login are the read-only observation getters:
   controller does not answer FK, the joint observation is still published.
 
 Cameras configured under ``hardware.config.cameras`` are captured with
-OpenCV and rectified in the adapter before publication.  Each camera declares
-its calibration ``K``, distortion ``model``/``distortion`` and output size; the
-uploaded intrinsics metadata therefore always uses
-``model="already_rectified"`` and an empty distortion array, while the local
-undistortion still uses the supplied calibration.
+OpenCV and rectified in the adapter before publication.  Camera capture is
+off by default: ``hardware.config.camera_enabled`` must be explicitly set to
+true before ``connect()`` opens any camera or uploads camera frames/intrinsics;
+this lets the controller be used without claiming the exclusive camera
+devices.  Each camera declares its calibration ``K``, distortion
+``model``/``distortion`` and output size; the uploaded intrinsics metadata
+therefore always uses ``model="already_rectified"`` and an empty distortion
+array, while the local undistortion still uses the supplied calibration.
 
 The downstream side is intentionally inert: ``send_action`` logs and ignores
 anything it receives.  Alerts, events, ``state/current``, navigation and
@@ -500,6 +503,62 @@ def _parse_cameras(raw: Any) -> Dict[str, _CameraSpec]:
     return {str(name): _parse_camera_spec(str(name), spec) for name, spec in raw.items()}
 
 
+def _parse_camera_enabled(raw: Any) -> bool:
+    if raw is None:
+        return False
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, np.integer)) and int(raw) in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized in ("1", "true", "yes", "on"):
+            return True
+        if normalized in ("", "0", "false", "no", "off"):
+            return False
+    raise ValueError(f"hardware.config.camera_enabled must be a boolean, got {raw!r}")
+
+
+def _parse_camera_settings(cfg: Mapping[str, Any]) -> Tuple[bool, Dict[str, _CameraSpec]]:
+    """Return (enabled, specs); camera config is only parsed when enabled."""
+    enabled = _parse_camera_enabled(cfg.get("camera_enabled"))
+    if not enabled:
+        return False, {}
+    specs = _parse_cameras(cfg.get("cameras"))
+    if not specs:
+        raise ValueError("hardware.config.camera_enabled=true requires hardware.config.cameras")
+    return True, specs
+
+
+_CAMERA_INTRINSICS_KEYS = {
+    "head": "high",
+    "left": "left_wrist",
+    "right": "right_wrist",
+}
+
+
+def _camera_intrinsics_from_specs(specs: Mapping[str, _CameraSpec]) -> Dict[str, Any]:
+    """Build the already_rectified upload metadata from local calibrations."""
+    intrinsics: Dict[str, Any] = {}
+    for name, spec in specs.items():
+        key = _CAMERA_INTRINSICS_KEYS.get(name)
+        if key is None:
+            logger.warning(
+                "jaka_humanoid camera %r has no intrinsics upload key; skipping metadata",
+                name,
+            )
+            continue
+        identity = spec.serial or name
+        intrinsics[key] = {
+            "K": spec.k.tolist(),
+            "hw": [spec.height, spec.width],
+            "model": "already_rectified",
+            "distortion": [],
+            "provenance": (f"jaka_humanoid {identity} ({spec.model}); rectified in adapter"),
+        }
+    return intrinsics
+
+
 def _resolve_camera_source(
     source: Any,
     serial: str,
@@ -710,10 +769,14 @@ class _OpenCVCamera:
             )
 
 
-def _mock_camera_frames() -> Dict[str, np.ndarray]:
+def _mock_camera_frames(names: Optional[Sequence[str]] = None) -> Dict[str, np.ndarray]:
     """Deterministic already-rectified frames for the software mock."""
     frames: Dict[str, np.ndarray] = {}
-    for name, (height, width) in _MOCK_CAMERA_SIZES.items():
+    for name in tuple(names) if names is not None else tuple(_MOCK_CAMERA_SIZES):
+        size = _MOCK_CAMERA_SIZES.get(name)
+        if size is None:
+            continue
+        height, width = size
         frame = _mock_frame_cache.get(name)
         if frame is None or frame.shape[:2] != (height, width):
             frame = np.empty((height, width, 3), dtype=np.uint8)
@@ -738,7 +801,7 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
         self._ip = str(self._cfg.get("ip") or "").strip()
         if not self._ip:
             raise ValueError("jaka_humanoid requires hardware.config.ip")
-        self._camera_specs = _parse_cameras(self._cfg.get("cameras"))
+        self._camera_enabled, self._camera_specs = _parse_camera_settings(self._cfg)
         self._cameras: Dict[str, _OpenCVCamera] = {}
         self._robot: Any = None
         self._connected = False
@@ -837,6 +900,8 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
                 "pose": eef_poses,
             }
         observation.update(self._capture_camera_frames())
+        if self._camera_specs:
+            observation["camera_intrinsics"] = _camera_intrinsics_from_specs(self._camera_specs)
         return observation
 
     def _read_ext_status(self, robot: Any) -> List[float]:
@@ -894,6 +959,7 @@ class JakaHumanoidMockAdapter(IRobotHardwareAdapter):
     ) -> None:
         self._cfg = dict(config or {})
         self._config_dir = str(_config_dir or "")
+        self._camera_enabled, self._camera_specs = _parse_camera_settings(self._cfg)
         self._connected = False
 
     def connect(self) -> None:
@@ -905,7 +971,7 @@ class JakaHumanoidMockAdapter(IRobotHardwareAdapter):
     def get_observation(self) -> Mapping[str, Any]:
         if not self._connected:
             raise RuntimeError("jaka_humanoid_mock adapter is not connected")
-        return {
+        observation: Dict[str, Any] = {
             "joint_states": {
                 "names": list(JAKA_HUMANOID_JOINT_NAMES),
                 "position": [float(v) for v in _MOCK_JOINT_POSITIONS],
@@ -914,8 +980,11 @@ class JakaHumanoidMockAdapter(IRobotHardwareAdapter):
                 "names": list(EEF_POSE_NAMES),
                 "pose": [list(p) for p in _MOCK_EEF_POSES],
             },
-            **_mock_camera_frames(),
         }
+        if self._camera_specs:
+            observation.update(_mock_camera_frames(tuple(self._camera_specs)))
+            observation["camera_intrinsics"] = _camera_intrinsics_from_specs(self._camera_specs)
+        return observation
 
     def send_action(self, command: Mapping[str, Any]) -> None:
         if command:
