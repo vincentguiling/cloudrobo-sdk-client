@@ -103,7 +103,7 @@ EXT_AXIS_SCALES: Tuple[float, ...] = (
 # Downstream control limits.  The SDK EDG servo interface is a streaming
 # setpoint interface, so every cycle is rate-limited from the previous command;
 # a large model output therefore cannot produce a jump.
-CONTROL_LOOP_HZ = 500.0
+CONTROL_LOOP_HZ = 125.0
 CONTROL_PERIOD_S = 1.0 / CONTROL_LOOP_HZ
 CONTROL_MOVE_MODE_ABS = 0
 CONTROL_EXT_ALL = -1
@@ -117,11 +117,11 @@ MAX_EEF_ANGULAR_SPEED_RAD_S = 0.5
 MAX_EXT_LINEAR_SPEED_M_S = 0.1
 MAX_EXT_ANGULAR_SPEED_RAD_S = 0.5
 CONTROL_READY_TIMEOUT_S = 5.0
-# The reference driver sends EDG servo commands at 500 Hz with step_num=1.
-# Keep one servo step per 2 ms control tick instead of stretching execution
-# across multiple ticks, so queued commands cannot build up inside the
-# controller after the next R2C target arrives.
-CONTROL_JOINT_STEP_NUM = 1
+# The reference driver sends EDG joint servo commands at 500 Hz with
+# step_num=1 (2 ms per servo step).  At 125 Hz the same interpolation is
+# step_num=4, keeping the commanded motion continuous instead of stretching
+# one step across multiple ticks while leaving headroom for Python jitter.
+CONTROL_JOINT_STEP_NUM = 4
 CONTROL_EEF_STEP_NUM = 1
 MAX_FEEDBACK_AGE_S = 0.25
 MAX_JOINT_TRACKING_ERROR_RAD = 0.2
