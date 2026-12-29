@@ -8,10 +8,12 @@ entry-points 注册：
         jaka_humanoid       → 真机（SDK V2.3.4_DUAL ``jkrc``，懒加载）
         jaka_humanoid_mock  → 软件 mock（无 SDK / 无网络，仅观测链路联调）
 
-本适配器只接入观测；不接入动作、告警、事件、state/current、导航或相机。
+本适配器只接入观测；不接入动作、告警、事件、state/current 或导航；相机由
+``hardware.config.camera_enabled`` 控制是否接入（默认关闭）。
 """
 
 from .jaka_humanoid_adapter import (
+    ARM_JOINT_COUNTS,
     BODY_JOINT_NAMES,
     EEF_POSE_NAMES,
     EXT_AXIS_SCALES,
@@ -31,6 +33,7 @@ from .jaka_humanoid_adapter import (
 )
 
 __all__ = [
+    "ARM_JOINT_COUNTS",
     "BODY_JOINT_NAMES",
     "EEF_POSE_NAMES",
     "EXT_AXIS_SCALES",

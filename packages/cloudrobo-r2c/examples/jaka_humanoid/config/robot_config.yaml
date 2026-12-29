@@ -5,10 +5,10 @@
 # power_on / enable / servo / EDG 命令；也不请求控制器状态流。
 #
 # 观测内容：
-# - joint_states：左臂 7 + 右臂 7 + 外部轴
-#   * K1 人形：4 个身体/腰部轴 + 2 个头部轴 = 20 关节
-#   * Kargo：4 个身体轴 = 18 关节
-#   名称 left_arm_j1..7, right_arm_j1..7, body_j1..j4[, head_j1..head_j2]；
+# - joint_states：左臂 + 右臂 + 外部轴；每臂 6 或 7 关节由 SDK 返回长度决定
+#   * K1 人形：7+7 臂 + 4 个身体/腰部轴 + 2 个头部轴 = 20 关节
+#   * Kargo：6+6 臂 + 4 个身体轴 = 16 关节（SDK 实际返回为准）
+#   名称 left_arm_j1..N, right_arm_j1..N, body_j1..j4[, head_j1..head_j2]；
 #   位置单位 m / rad
 # - end_effector_poses：left_ee / right_ee，7 维 [x,y,z,qx,qy,qz,qw]（m）
 #   若控制器不响应 kine_forward，这一项自动省略，joint_states 仍正常上报。
@@ -24,7 +24,7 @@
 schema_version: "v2.1"
 
 runtime:
-  publish_hz: 30.0
+  publish_hz: 15.0
   max_duration_s: 0.0
   dry_run: true                      # 纯观测：动作永远不下发
   action_response_timeout_s: 3.0

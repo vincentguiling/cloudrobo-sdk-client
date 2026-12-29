@@ -21,7 +21,7 @@ SDK `login()`，不下发 `power_on` / `enable_robot` / `servo_move_enable` /
 
 | 字段 | 内容 |
 |---|---|
-| `joint_states.names` | 双臂 14 关节 + 外部轴：K1 人形为 `body_j1..j4` + `head_j1..j2`（共 20），Kargo 为 `body_j1..j4`（共 18） |
+| `joint_states.names` | 双臂每侧 6 或 7 关节（按 `get_robot_joint_position()` 返回长度动态命名 `left_arm_j1..` / `right_arm_j1..`）+ 外部轴：`body_j1..j4` 及可选 `head_j1..j2`（4~6 轴） |
 | `joint_states.position` | 双臂关节 `get_robot_joint_position()`（rad）；外部轴来自 `get_ext_status(-1)`：`body_j1` 为 ext0（mm→m），`body_j2..j4` 与头部轴为 deg→rad |
 | `end_effector_poses.names` | `["left_ee", "right_ee"]` |
 | `end_effector_poses.pose` | 7 维 `[x, y, z, qx, qy, qz, qw]`（m）；由 `kine_forward(robot_id, joints)` 的 mm/rpy 转换；控制器不响应 FK 时**自动省略该项**，关节观测照常上报 |
@@ -81,7 +81,7 @@ entry point、schema、观测 mapping、相机编码与上行链路。
 ## 2. 联调验证
 
 ```bash
-# 终端 2：订阅观测，确认关节名/位置（K1 为 20 关节，Kargo 为 18）、
+# 终端 2：订阅观测，确认关节名/位置（双臂 6/7 关节 + 4/6 外部轴）、
 # 可选末端位姿、三路相机图像与 intrinsics_cam_* 元数据
 python examples/observation_subscriber.py
 
@@ -129,12 +129,14 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
   如现场 `kine_forward` 的 RPY 约定不同，需要在 `_rpy_to_quaternion` 调整。
 - `kine_forward` 依赖控制器支持；若返回非 0 或超时，第一帧会告警一次，之后
   每帧仍尝试调用以支持控制器恢复后自动带上末端位姿；期间只发关节观测。
-- 适配器按 `get_ext_status(-1)` 返回的轴数上报 4~6 个外部轴：4 个为身体轴
-  （Kargo），第 5/6 个为头部轴（K1 人形）；少于 4 个或轴类型未按
+- 适配器按 `get_robot_joint_position()` 返回长度支持每臂 6 或 7 关节（现场 Kargo
+  实测为 6+6），按 `get_ext_status(-1)` 返回的轴数上报 4~6 个外部轴（4 个身体轴，
+  第 5/6 个为头部轴）；两侧关节数不一致或少于 4 个外部轴时会报错，轴类型未按
   `body_j1` 直线、其余旋转配置时，需要按现场控制器配置调整
   `BODY_JOINT_NAMES` / `HEAD_JOINT_NAMES` / `EXT_AXIS_SCALES`。
-- 未在真机上验证 SDK 绑定/IP 连接、`get_ext_status` 的 `pos_fdb` 字段形态或
-  `kine_forward` 的实际返回布局；mock 与 fake SDK 测试覆盖的是解析/协议逻辑。
+- 已在 Kargo 真机验证 SDK 绑定/IP 连接、`get_robot_joint_position()` 的 6 关节臂、
+  `get_ext_status()` 的 4 轴 `pos_fdb` 以及 `kine_forward` 末端位姿；K1 的 7 关节臂
+  和 6 个外部轴仍由 fake SDK 测试覆盖，未在 K1 真机验证。
 - 相机链路未在工位 2 真机验证（当前环境无现场相机）：去畸变、JPEG 编码和
   `already_rectified` 元数据由真实 OpenCV 与 fake VideoCapture 单测覆盖；
   三路图像为异步取最新帧，未做多相机硬件同步。Windows 上串口号不能自动

@@ -5,7 +5,7 @@ only observations.  ``connect()`` does a plain login; it deliberately never
 powers on, enables, enters servo/EDG mode, or asks for a state/current stream.
 The only SDK calls after login are the read-only observation getters:
 
-* ``get_robot_joint_position()`` — left/right 7-DoF arm joint positions (rad)
+* ``get_robot_joint_position()`` — left/right 6- or 7-DoF arm joint positions (rad)
 * ``get_ext_status(-1)`` — K1 humanoid's 6 external axes (4 body + 2 head) or
   Kargo's 4 body axes (``pos_fdb``); body axis 0 is converted from mm to m,
   the remaining axes from deg to rad
@@ -47,7 +47,9 @@ from cloudrobo_r2c.core.interfaces import IRobotHardwareAdapter
 
 logger = logging.getLogger(__name__)
 
-N_ARM_JOINTS = 7
+# K1 reports 7-DoF arms; the Kargo controller on hand reports 6-DoF arms.
+ARM_JOINT_COUNTS = (6, 7)
+N_ARM_JOINTS = max(ARM_JOINT_COUNTS)
 N_BODY_AXES = 4
 N_HEAD_AXES = 2
 N_EXT_AXES = N_BODY_AXES + N_HEAD_AXES
@@ -166,6 +168,13 @@ def _as_xyz(value: Any, label: str) -> Optional[List[float]]:
     return None
 
 
+def _arm_joint_names(count: int) -> Tuple[str, ...]:
+    """Return ordered left/right arm joint names for *count* joints per arm."""
+    return tuple(f"left_arm_j{i}" for i in range(1, count + 1)) + tuple(
+        f"right_arm_j{i}" for i in range(1, count + 1)
+    )
+
+
 def _parse_dual_joint_result(result: Any) -> Tuple[List[float], List[float]]:
     """Parse ``get_robot_joint_position()`` into (left, right) joint lists."""
     ret = _ret_code(result)
@@ -192,13 +201,19 @@ def _parse_dual_joint_result(result: Any) -> Tuple[List[float], List[float]]:
             f"JAKA get_robot_joint_position returned an unexpected result: {result!r}"
         )
 
-    left = _as_vector(left_raw, N_ARM_JOINTS, "left joints")
-    right = _as_vector(right_raw, N_ARM_JOINTS, "right joints")
-    if left is None or right is None:
+    left = _as_vector(left_raw, min(ARM_JOINT_COUNTS), "left joints")
+    right = _as_vector(right_raw, min(ARM_JOINT_COUNTS), "right joints")
+    if (
+        left is None
+        or right is None
+        or len(left) != len(right)
+        or len(left) not in ARM_JOINT_COUNTS
+    ):
         raise RuntimeError(
-            f"JAKA get_robot_joint_position did not return two 7-joint arms: {result!r}"
+            f"JAKA get_robot_joint_position did not return two equal-length "
+            f"{ARM_JOINT_COUNTS[0]}- or {ARM_JOINT_COUNTS[1]}-joint arms: {result!r}"
         )
-    return left[:N_ARM_JOINTS], right[:N_ARM_JOINTS]
+    return left, right
 
 
 def _extract_pos_fdb(status: Any) -> Optional[float]:
@@ -886,7 +901,7 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
         robot = self._robot
         left, right = _parse_dual_joint_result(robot.get_robot_joint_position())
         ext = self._read_ext_status(robot)
-        joint_names = LEFT_ARM_JOINT_NAMES + RIGHT_ARM_JOINT_NAMES + EXT_JOINT_NAMES[: len(ext)]
+        joint_names = _arm_joint_names(len(left)) + EXT_JOINT_NAMES[: len(ext)]
         observation: Dict[str, Any] = {
             "joint_states": {
                 "names": list(joint_names),
@@ -1013,6 +1028,7 @@ def create_jaka_humanoid_mock_adapter(
 
 
 __all__ = [
+    "ARM_JOINT_COUNTS",
     "BODY_JOINT_NAMES",
     "EEF_POSE_NAMES",
     "EXT_AXIS_SCALES",

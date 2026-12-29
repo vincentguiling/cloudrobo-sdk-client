@@ -218,6 +218,38 @@ def test_fk_failure_keeps_joint_and_ext_observation(_fake_sdk) -> None:
     assert "end_effector_poses" not in observation
 
 
+def test_six_joint_arms_publish_sixteen_joints(_fake_sdk) -> None:
+    """Kargo reports 6-DoF arms; names must follow the SDK-reported count."""
+    _FakeRC.joint_positions = (
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6],
+    )
+    adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2"})
+    adapter.connect()
+    observation = adapter.get_observation()
+
+    joint_states = observation["joint_states"]
+    assert joint_states["names"] == (
+        [f"left_arm_j{i}" for i in range(1, 7)]
+        + [f"right_arm_j{i}" for i in range(1, 7)]
+        + list(jha.BODY_JOINT_NAMES)
+    )
+    assert len(joint_states["names"]) == 16
+    assert joint_states["position"] == pytest.approx(
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+        + [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6]
+        + [0.3, math.pi, -math.pi / 2.0, 0.0]
+    )
+
+
+def test_mismatched_arm_joint_counts_raise(_fake_sdk) -> None:
+    _FakeRC.joint_positions = ([0.0] * 6, [0.0] * 7)
+    adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2"})
+    adapter.connect()
+    with pytest.raises(RuntimeError, match="equal-length"):
+        adapter.get_observation()
+
+
 def test_ext_status_must_contain_four_axes(_fake_sdk) -> None:
     _FakeRC.ext_statuses = [{"pos_fdb": 0.0}] * 3
     adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2"})
