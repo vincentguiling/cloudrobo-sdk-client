@@ -105,6 +105,11 @@ EXT_AXIS_SCALES: Tuple[float, ...] = (
 # a large model output therefore cannot produce a jump.
 CONTROL_LOOP_HZ = 125.0
 CONTROL_PERIOD_S = 1.0 / CONTROL_LOOP_HZ
+# Cloud action chunks are consumed at the 15 Hz R2C publish rate.  Velocity
+# planning must use that horizon, not one 125 Hz tick: otherwise each tiny
+# 1/15 s waypoint is chased as a fast ramp and then stopped, producing visible
+# 15 Hz start/stop jitter even though the positions are correct.
+CONTROL_WAYPOINT_PERIOD_S = 1.0 / 15.0
 CONTROL_MOVE_MODE_ABS = 0
 CONTROL_EXT_ALL = -1
 # 30-step / 2 s chunks (15 Hz consumption) need up to 0.253 rad/s for the
@@ -1337,23 +1342,31 @@ def _acceleration_limited_joint_step(
     max_speed: float,
     max_acceleration: float,
     period_s: float,
+    plan_period_s: Optional[float] = None,
 ) -> Tuple[List[float], List[float]]:
     """Advance one joint command with speed and acceleration limits.
 
-    ``current`` and ``target`` are absolute joint positions.  The previous
-    command velocity is retained so a changing target cannot produce a jump in
-    commanded speed; the next waypoint is also clamped to the target interval
-    so it can never overshoot.  Returns the new command and its velocity.
+    ``current`` and ``target`` are absolute joint positions.  ``period_s`` is
+    the integration tick, while ``plan_period_s`` is the time over which one
+    waypoint should be reached (the cloud chunk consumption interval).  Keeping
+    the two horizons separate lets a 125 Hz stream interpolate a 15 Hz target
+    without stopping at every waypoint.  The previous command velocity is
+    retained so a changing target cannot produce a jump in commanded speed; the
+    next waypoint is also clamped to the target interval so it can never
+    overshoot.  Returns the new command and its velocity.
     """
     if period_s <= 0.0:
         raise ValueError("period_s must be positive")
+    plan_period = period_s if plan_period_s is None else plan_period_s
+    if plan_period <= 0.0:
+        raise ValueError("plan_period_s must be positive")
     max_delta_v = max_acceleration * period_s
-    inv_period = 1.0 / period_s
+    inv_plan_period = 1.0 / plan_period
     updated: List[float] = []
     velocity: List[float] = []
     for index, (cur, tgt) in enumerate(zip(current, target)):
         prev_v = previous_velocity[index] if index < len(previous_velocity) else 0.0
-        desired_v = (tgt - cur) * inv_period
+        desired_v = (tgt - cur) * inv_plan_period
         desired_v = max(-max_speed, min(max_speed, desired_v))
         next_v = max(prev_v - max_delta_v, min(prev_v + max_delta_v, desired_v))
         next_v = max(-max_speed, min(max_speed, next_v))
@@ -1671,6 +1684,7 @@ class _JakaControlThread(threading.Thread):
         seed_fn: Any,
         *,
         period_s: float = CONTROL_PERIOD_S,
+        waypoint_period_s: float = CONTROL_WAYPOINT_PERIOD_S,
         c_writer: Any = None,
         feedback_fn: Any = None,
         body_control_enabled: bool = True,
@@ -1684,6 +1698,7 @@ class _JakaControlThread(threading.Thread):
         self._seed_fn = seed_fn
         self._feedback_fn = feedback_fn
         self._period_s = period_s
+        self._waypoint_period_s = waypoint_period_s
         self._c_writer = c_writer
         self._stop_event = threading.Event()
         self._ready_event = threading.Event()
@@ -1901,6 +1916,7 @@ class _JakaControlThread(threading.Thread):
                     max_speed=MAX_JOINT_SPEED_RAD_S,
                     max_acceleration=MAX_JOINT_ACCEL_RAD_S2,
                     period_s=self._period_s,
+                    plan_period_s=self._waypoint_period_s,
                 )
                 if robot_id == 0:
                     self._cmd_left_joints = updated

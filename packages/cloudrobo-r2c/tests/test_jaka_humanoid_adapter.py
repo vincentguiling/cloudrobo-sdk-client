@@ -841,7 +841,7 @@ def test_control_thread_increments_from_seed_without_overshooting_target(_fake_s
     step = jha.MAX_JOINT_ACCEL_RAD_S2 * jha.CONTROL_PERIOD_S**2
     assert calls[0] == pytest.approx([step] * 7)
     assert all(max(call) <= max(goal) for call in calls)
-    assert calls[-1] == pytest.approx(goal)
+    assert calls[-1] == pytest.approx(goal, abs=2e-4)
     thread._shutdown()
 
 
@@ -881,6 +881,23 @@ def test_acceleration_limited_joint_step_ramps_and_never_overshoots() -> None:
     )
     assert step[0] == pytest.approx(0.0001)
     assert velocity[0] == 0.0
+
+
+def test_acceleration_limited_joint_step_smooths_a_15hz_waypoint() -> None:
+    period = jha.CONTROL_PERIOD_S
+    waypoint = 0.001
+    step, velocity = jha._acceleration_limited_joint_step(
+        [0.0],
+        [waypoint],
+        [0.0],
+        max_speed=jha.MAX_JOINT_SPEED_RAD_S,
+        max_acceleration=jha.MAX_JOINT_ACCEL_RAD_S2,
+        period_s=period,
+        plan_period_s=jha.CONTROL_WAYPOINT_PERIOD_S,
+    )
+    assert step[0] == pytest.approx(waypoint * period / jha.CONTROL_WAYPOINT_PERIOD_S)
+    assert step[0] < waypoint
+    assert velocity[0] == pytest.approx(waypoint / jha.CONTROL_WAYPOINT_PERIOD_S)
 
 
 def test_control_thread_rejects_stale_or_mismatched_feedback(_fake_sdk) -> None:
