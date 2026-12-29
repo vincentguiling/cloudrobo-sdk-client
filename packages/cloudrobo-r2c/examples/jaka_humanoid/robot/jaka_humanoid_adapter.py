@@ -117,11 +117,10 @@ MAX_EEF_ANGULAR_SPEED_RAD_S = 0.5
 MAX_EXT_LINEAR_SPEED_M_S = 0.1
 MAX_EXT_ANGULAR_SPEED_RAD_S = 0.5
 CONTROL_READY_TIMEOUT_S = 5.0
-# The reference driver sends EDG joint servo commands at 500 Hz with
-# step_num=1 (2 ms per servo step).  At 125 Hz the same interpolation is
-# step_num=4, keeping the commanded motion continuous instead of stretching
-# one step across multiple ticks while leaving headroom for Python jitter.
-CONTROL_JOINT_STEP_NUM = 4
+# Use one EDG servo step per 125 Hz control tick.  Live testing showed that
+# step_num > 1 caused abnormal joint motion on this controller; step_num=1
+# is the only setting validated on the real robot.
+CONTROL_JOINT_STEP_NUM = 1
 CONTROL_EEF_STEP_NUM = 1
 MAX_FEEDBACK_AGE_S = 0.25
 MAX_JOINT_TRACKING_ERROR_RAD = 0.2
