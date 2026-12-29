@@ -20,8 +20,9 @@ getters used at connect and per observation are:
   answer FK, the joint observation is still published.
 * HL (慧灵) gripper opening feedback over Modbus-RTU serial.  The feedback
   poller reads ``ready`` (register 0x0040) and opening (float at 0x0042,
-  0..80 mm → 0..1); downstream ``left_gripper``/``right_gripper`` actions write
-  the target opening to register 0x0002.
+  real opening 0..80 mm); downstream ``left_gripper``/``right_gripper`` actions
+  take the real target opening in millimetres (clipped to 0..80) and write it to
+  register 0x0002.
 
 Cameras configured under ``hardware.config.cameras`` are captured with
 OpenCV and rectified in the adapter before publication.  Camera capture is
@@ -43,8 +44,8 @@ Downstream actions are applied by a rate-limited 125 Hz EDG servo stream:
 ``left_eef``/``right_eef`` drive 6-D xyzrpy or 7-D xyz+quaternion end-effector
 poses (metres/radians), ``body_joints``/``head_joints`` drive external axes
 (metres/radians), and ``left_gripper``/``right_gripper`` set the HL gripper
-opening (0..1).  Alerts, events and ``state/current`` streams remain out of
-scope.
+opening in millimetres (0..80, clipped).  Alerts, events and ``state/current``
+streams remain out of scope.
 """
 
 from __future__ import annotations
@@ -1043,7 +1044,7 @@ class _ControlTargets:
 
 
 def _finite_floats(value: Any, key: str) -> List[float]:
-    if not isinstance(value, (list, tuple)):
+    if isinstance(value, (str, bytes)) or not hasattr(value, "__iter__"):
         raise ValueError(f"jaka_humanoid action {key!r} must be a list of numbers")
     try:
         floats = [float(v) for v in value]
@@ -1104,9 +1105,13 @@ def _gripper_action_value(value: Any, key: str) -> float:
         raise ValueError(f"jaka_humanoid action {key!r} must be a number") from exc
     if not math.isfinite(opening):
         raise ValueError(f"jaka_humanoid action {key!r} must be finite")
-    if not 0.0 <= opening <= 1.0:
-        logger.warning("clamping jaka_humanoid gripper target %r to 0..1", opening)
-        opening = max(0.0, min(1.0, opening))
+    if not 0.0 <= opening <= _HL_GRIPPER_TRAVEL_MM:
+        logger.warning(
+            "clamping jaka_humanoid gripper target %r to 0..%.0f mm",
+            opening,
+            _HL_GRIPPER_TRAVEL_MM,
+        )
+        opening = max(0.0, min(_HL_GRIPPER_TRAVEL_MM, opening))
     return opening
 
 
@@ -1118,7 +1123,8 @@ def _build_control_targets(
     """Validate an R2C action step and convert it to SI targets.
 
     Arm joint groups use radians, EEF poses metres/radians (rpy in the internal
-    representation), external axes metres/radians, and grippers 0..1 opening.
+    representation), external axes metres/radians, and grippers real opening in
+    millimetres (0..80, clipped).
     """
     targets = _ControlTargets(raw_keys=sorted(str(k) for k in command))
     raw = {str(k): v for k, v in command.items()}
@@ -1245,7 +1251,7 @@ _HL_GRIPPER_POLL_INTERVAL_S = 0.05
 _HL_GRIPPER_STALE_AFTER_S = 1.0
 _HL_GRIPPER_STARTUP_TIMEOUT_S = 2.0
 _HL_GRIPPER_ERROR_LOG_INTERVAL_S = 5.0
-_MOCK_GRIPPER_OPENINGS: Dict[str, float] = {"left": 0.42, "right": 0.58}
+_MOCK_GRIPPER_OPENINGS: Dict[str, float] = {"left": 42.0, "right": 58.0}
 
 
 @dataclass(frozen=True)
@@ -1292,10 +1298,10 @@ class _HLGripper:
     """HL gripper feedback poller and opening command writer (Modbus-RTU, 115200 8N1).
 
     ``ready`` reads register 0x0040, ``read_opening()`` reads the float at 0x0042
-    and maps 0..80 mm to 0..1.  ``write_opening`` writes the target opening in
-    millimetres as a float at register 0x0002 using Modbus function 0x10.  The
-    write path only sets the opening target; it does not configure motion speed
-    or force.
+    and returns the real opening in millimetres (0..80).  ``write_opening``
+    accepts the real target opening in millimetres (clipped to 0..80) and writes
+    it as a float at register 0x0002 using Modbus function 0x10.  The write path
+    only sets the opening target; it does not configure motion speed or force.
     """
 
     def __init__(
@@ -1433,12 +1439,11 @@ class _HLGripper:
             return data
 
     def write_opening(self, opening: float) -> None:
-        """Write the opening target (0..1) as a float in millimetres."""
+        """Write the real opening target in millimetres (clipped to 0..80)."""
         value = float(opening)
         if not math.isfinite(value):
             raise ValueError(f"HL gripper {self._spec.name!r} opening must be finite")
-        value = max(0.0, min(1.0, value))
-        mm = value * _HL_GRIPPER_TRAVEL_MM
+        mm = max(0.0, min(_HL_GRIPPER_TRAVEL_MM, value))
         with self._io_lock:
             if self._serial is None:
                 raise RuntimeError(f"HL gripper {self._spec.name!r} is not open")
@@ -1472,7 +1477,7 @@ class _HLGripper:
         mm = float(struct.unpack(">f", self._read_registers(_HL_GRIPPER_OPENING_REGISTER, 2))[0])
         if not math.isfinite(mm) or not 0.0 <= mm <= _HL_GRIPPER_TRAVEL_MM:
             raise RuntimeError(f"HL gripper {self._spec.name!r} invalid opening: {mm!r} mm")
-        return mm / _HL_GRIPPER_TRAVEL_MM
+        return mm
 
     def latest(self) -> Optional[float]:
         with self._lock:

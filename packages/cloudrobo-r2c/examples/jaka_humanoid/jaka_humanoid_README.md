@@ -27,13 +27,14 @@
 | `end_effector_poses.names` | `["left_ee", "right_ee"]` |
 | `end_effector_poses.pose` | 7 维 `[x, y, z, qx, qy, qz, qw]`（m）；由 C API `kine_forward_with_robot(JKHD*, robot_id, JointValue*, CartesianPose*)` 的 mm/rpy 转换（6 轴控制器可回退 Python `kine_forward`）；控制器不响应 FK 时**自动省略该项**，关节观测照常上报 |
 | `end_effector_states.names` | 可选的 `left_gripper` / `right_gripper`（只包含 `grippers` 中启用且读到有效值的夹爪） |
-| `end_effector_states.position` | 慧灵夹爪归一化开度 `0~1`（0 闭合，1 全开）；反馈来自 Modbus-RTU 寄存器 `0x0040` ready 与 `0x0042` 开度（mm/80） |
+| `end_effector_states.position` | 慧灵夹爪真实开度 `0~80 mm`（0 闭合，80 全开）；反馈来自 Modbus-RTU 寄存器 `0x0040` ready 与 `0x0042` 开度（float mm） |
 | `head` / `left` / `right` | 三路 BGR 帧（头部 1280×720、腕部 640×480），已在适配器内去畸变；映射为 `images.color.front` / `left_wrist` / `right_wrist` JPEG |
 | `extensions.intrinsics_cam_*` | 三路标定元数据：`_K`、`_hw`、`_model="already_rectified"`、`_distortion=[]`（`FLOAT64, shape [0]`）、`_provenance` |
 
 不发布 `joint_states.velocity` / `torque`（SDK V2.3.4_DUAL 未提供对应的只读
-关节反馈），不发布底盘、导航或 session 状态流。夹爪反馈只读，但下行动作可
-通过 `left_gripper` / `right_gripper` 写目标开度（Modbus 寄存器 `0x0002`）。
+关节反馈），不发布底盘、导航或 session 状态流。下行动作可通过
+`left_gripper` / `right_gripper` 写真实目标开度（mm，范围 0~80，Modbus 寄存器
+`0x0002`；超出范围自动 clip）。
 
 ## 0. 前置准备
 
@@ -81,7 +82,7 @@ python -m cloudrobo_r2c.cloudroboclient \
 
 **Mock 联调（无 SDK/无控制器）**：把 `--robot-config` 换成
 `examples/jaka_humanoid/config/robot_mock_config.yaml`；输出固定 20 关节
-（14 臂 + 4 身体 + 2 头）+ 2 个末端位姿 + 两个夹爪开度（0.42 / 0.58）+ 三路
+（14 臂 + 4 身体 + 2 头）+ 2 个末端位姿 + 两个夹爪真实开度（42.0 / 58.0 mm）+ 三路
 合成相机帧；`send_action()` 会更新关节、末端位姿和夹爪状态，用于验证 entry
 point、schema、观测/动作 mapping、相机编码与上行链路。
 
@@ -108,16 +109,17 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
 
 ## 3. 配置要点
 
-- `runtime.dry_run` 默认 `false`，动作到达后下发；调试观测时可临时改为
-  `true`，此时只发布观测、不调用 `send_action()`。`keyboard_control.enabled: false`。
+- `runtime.dry_run` 默认 `true`：只发布观测、不调用 `send_action()`。真机联调需
+  在现场确认并具备急停条件后显式改为 `false`，动作才会下发；
+  `keyboard_control.enabled: false`。
 - 不配置 `hardware.topics`（因此不产生 `state/current`）、`camera_streaming`、
   `teleop_to_device` 或告警/事件规则。
 - `hardware.config.grippers`：慧灵夹爪，每侧 `enabled` **默认 `false`**，启用时
   必须填写 `port`（Linux 如 `/dev/ttyUSB0`，Windows 如 `COM3`）；需要
   `pyserial>=3.5`。反馈读取 Modbus-RTU 寄存器 `0x0040`（ready=5 才接受
-  8 字节 float）与 `0x0042`（开度 mm/80）；下行动作通过 `0x0002` 写入
-  目标开度（float mm）。启动时 ready 非 5 或开度超出 `0~80mm` 会让
-  `connect()` 失败。
+  float）与 `0x0042`（真实开度，float mm，范围 `0~80mm`）；下行动作通过
+  `0x0002` 写入真实目标开度（float mm，超出 `0~80mm` 自动 clip）。启动时
+  ready 非 5 或开度超出 `0~80mm` 会让 `connect()` 失败。
 - `hardware.config.camera_enabled`：相机启动开关，**默认 `false`**。为
   `false` 时 `connect()` 不解析/不打开任何相机，也不上传图像和
   `intrinsics_cam_*` 元数据；设为 `true` 时必须配置 `hardware.config.cameras`。
@@ -138,8 +140,8 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
   `left_joints` / `right_joints`（7 关节）、`left_joints_6` / `right_joints_6`
   （6 关节）、`body_joints`（4 轴）、`head_joints`（2 轴）、`left_eef` /
   `right_eef`（6 维 xyzrpy 或 7 维 xyz+四元数）、`left_gripper` /
-  `right_gripper`（0~1）。同一条动作内同一手臂不能同时给关节和末端位姿，
-  也不能同时给 6 维和 7 维位姿。
+  `right_gripper`（真实开度 mm，范围 `0~80`，范围外自动 clip）。同一条动作内
+  同一手臂不能同时给关节和末端位姿，也不能同时给 6 维和 7 维位姿。
 - `runtime.heartbeat` 是会话连接保活，不属于机器人状态流；按现场会话要求调整。
 
 ## 4. 已知限制
@@ -166,14 +168,17 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
 - 畸变模型支持 `rational_polynomial`（8 系数）、`inverse_brown_conrady` /
   `brown_conrady` / `plumb_bob`（4/5/8 系数）；模型不匹配或参数长度不符会在
   配置加载时直接报错。标定为静态配置，不支持运行时更新。
-- 慧灵夹爪反馈与写目标当前由 fake Modbus 从站单测覆盖，未在真实夹爪/串口上
-  验证；现场需确认夹爪确实是 Modbus-RTU 从站地址 1、115200 8N1、寄存器地址、
-  写目标寄存器和 `80mm` 行程与现场一致（不一致时调整 `_HLGripper` 常量）。
-  夹爪关闭或读取失效时 `end_effector_states` 自动省略，不影响关节和其他观测。
-- 下行控制已由 fake SDK 单测覆盖，**尚未在真实 K1/Kargo 上验证**。现场首次
-  联调必须有人值守并确认急停可用；先小步长确认关节方向、末端位姿单位与夹爪
-  行程，再逐步放开速度。控制线程在首个动作到达时才上电/使能，`disconnect()`
-  或动作异常停止时会下使能并退出 EDG 模式。
+- 慧灵夹爪反馈已在工位 2 真机上读到 `80.0 mm` 左右两侧开度（需在配置中启用并
+  填对串口）；写目标在真机联调中已下发过，但夹爪写后到位与回读尚未完成完整
+  验证，当前主要由 fake Modbus 从站单测覆盖。现场需确认夹爪确实是 Modbus-RTU
+  从站地址 1、115200 8N1、寄存器地址、写目标寄存器和 `80mm` 行程与现场一致
+  （不一致时调整 `_HLGripper` 常量）。夹爪关闭或读取失效时
+  `end_effector_states` 自动省略，不影响关节和其他观测。
+- 下行控制已由 fake SDK 单测覆盖，并在真机上实际下发过一次动作；**完整的真机
+  关节/末端位姿/夹爪闭环验证尚未完成**。现场联调必须有人值守并确认急停可用；
+  先小步长确认关节方向、末端位姿单位与夹爪行程，再逐步放开速度。控制线程在
+  首个动作到达时才上电/使能，`disconnect()` 或动作异常停止时会下使能并退出
+  EDG 模式。
 - 机器人本体：适配器只调用一次 `login()`、`disconnect()` 时 `logout()`，
   不主动抢占或踢掉其他连接。SDK V2.3.4_DUAL 文档未定义多客户端同时登录同一
   控制器时的控制权/抢占语义，未做现场验证；建议同一控制器只运行一个客户端。

@@ -1,9 +1,9 @@
 # 节卡（JAKA）人形机器人 K1/Kargo 真机 R2C 配置（cloudroboclient 统一入口）
 #
-# 接入范围：只接入【观测】，不接入告警、事件、state/current 状态上报、
-# 导航或动作。适配器 connect() 只做 SDK login，不下发任何
-# power_on / enable / servo / EDG 命令；也不请求控制器状态流。
-# 夹爪只通过串口只读反馈（见 hardware.config.grippers，默认关闭）。
+# 接入范围：观测 + 下行控制（关节/末端位姿/身体外部轴/夹爪），不接入告警、
+# 事件、state/current 状态上报或导航。适配器 connect() 只做 SDK login，不下发
+# power_on / enable / servo / EDG 命令；只有收到 R2C action 后才启动 EDG 控制流。
+# 夹爪通过串口反馈/写目标（见 hardware.config.grippers，默认关闭）。
 #
 # 观测内容：
 # - joint_states：左臂 + 右臂 + 外部轴；K1 Python 绑定每臂只返回 6 个时，
@@ -14,23 +14,23 @@
 #   位置单位 m / rad
 # - end_effector_poses：left_ee / right_ee，7 维 [x,y,z,qx,qy,qz,qw]（m）
 #   若控制器不响应 kine_forward，这一项自动省略，joint_states 仍正常上报。
-# - end_effector_states：left_gripper / right_gripper，慧灵夹爪归一化开度 0~1
-#   （0 闭合，1 全开）；仅在对应 grippers 条目 enabled=true 且读到有效值时出现。
+# - end_effector_states：left_gripper / right_gripper，慧灵夹爪真实开度 0~80mm
+#   （0 闭合，80 全开）；仅在对应 grippers 条目 enabled=true 且读到有效值时出现。
 # - 相机图像：head / left / right 三路 BGR 帧，由适配器用 OpenCV 采集并在
 #   上传前按下方 K/D 完成去畸变。上行元数据固定写
 #   model=already_rectified、distortion=[]；原始 K/D 只保留在本配置中。
 #   `serial` 在 Linux 下用于匹配 /dev/v4l/by-id；Windows 现场请为每路增加
 #   `source: <OpenCV 设备号或路径>`（例如 0/1/2）。
 #
-# 安全提示：本适配器为纯观测，收到动作只记录 warning、永不执行。
-# 现场仍需有人值守急停；不要用本配置配合任何动作闭环。
+# 安全提示：收到 action 后适配器会启动 EDG 伺服并驱动真实机器人；现场必须
+# 有人值守急停，先用小步长确认方向和单位，再放大动作。
 
 schema_version: "v2.1"
 
 runtime:
   publish_hz: 15.0
   max_duration_s: 0.0
-  dry_run: false                     # 下行控制：动作到达后下发
+  dry_run: true                      # 安全默认开启；真机验证需显式改为 false 并确认现场
   action_response_timeout_s: 3.0
   action_response_timeout_initial_s: 3.0
   action_response_timeout_backoff: 3.0
@@ -89,9 +89,10 @@ hardware:
               [0.0, 0.0, 1.0]]
           model: "inverse_brown_conrady"
           distortion: [-0.05574048, 0.06249798, 0.00004841, 0.00047608, -0.02152999]
-    # 慧灵（HL）夹爪只读反馈：Modbus-RTU 115200 8N1，只读 0x0040/0x0042，
-    # 不提供写寄存器能力。默认关闭，避免无人值守时擅自打开串口；启用前请确认
-    # 实际串口（Linux 如 /dev/ttyUSB0，Windows 如 COM3）并安装 pyserial>=3.5。
+    # 慧灵（HL）夹爪：Modbus-RTU 115200 8N1，读 0x0040/0x0042 反馈真实开度
+    # （0~80mm），动作中的 left_gripper/right_gripper 以 mm 为单位写目标寄存器
+    # 0x0002（范围外自动 clip 到 0~80）。默认关闭，启用前请确认实际串口
+    # （Linux 如 /dev/ttyUSB0，Windows 如 COM3）并安装 pyserial>=3.5。
     grippers:
       left:
         enabled: false

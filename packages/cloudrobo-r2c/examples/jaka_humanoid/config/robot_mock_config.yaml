@@ -64,7 +64,7 @@ hardware:
               [0.0, 0.0, 1.0]]
           model: "inverse_brown_conrady"
           distortion: [-0.05574048, 0.06249798, 0.00004841, 0.00047608, -0.02152999]
-    # mock 不打开串口，仅用固定开度验证 end_effector_states 映射链路。
+    # mock 不打开串口，仅用固定真实开度（mm）验证 end_effector_states 映射链路。
     grippers:
       left:
         enabled: true

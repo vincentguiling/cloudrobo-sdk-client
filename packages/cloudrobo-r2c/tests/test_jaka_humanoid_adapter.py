@@ -583,7 +583,7 @@ def test_send_action_passes_validated_targets_to_control_thread(
             "left_joints": [0.1] * 7,
             "left_joints_6": [0.2] * 6,
             "right_eef": [0.4, -0.5, 0.6, 0.0, 0.0, 0.0, 1.0],
-            "left_gripper": 0.25,
+            "left_gripper": 25.0,
         }
     )
     thread = adapter._control_thread
@@ -592,7 +592,7 @@ def test_send_action_passes_validated_targets_to_control_thread(
     assert thread.ext_axes == 4
     assert thread.targets.left_joints == [0.1] * 7
     assert thread.targets.right_eef == pytest.approx([0.4, -0.5, 0.6, 0.0, 0.0, 0.0])
-    assert thread.targets.grippers == {"left": 0.25}
+    assert thread.targets.grippers == {"left": 25.0}
 
     adapter.disconnect()
     assert thread.stopped
@@ -608,7 +608,7 @@ def test_gripper_only_action_does_not_start_arm_control(
     monkeypatch.setattr(jha, "_JakaControlThread", _FailingThread)
     adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2"})
     adapter.connect()
-    adapter.send_action({"left_gripper": 0.25})
+    adapter.send_action({"left_gripper": 25.0})
     assert adapter._control_thread is None
 
 
@@ -728,7 +728,7 @@ def test_mock_adapter_returns_static_observation() -> None:
     assert observation["camera_intrinsics"]["high"]["model"] == "already_rectified"
     states = observation["end_effector_states"]
     assert states["names"] == ["left_gripper", "right_gripper"]
-    assert states["position"] == pytest.approx([0.42, 0.58])
+    assert states["position"] == pytest.approx([42.0, 58.0])
     adapter.send_action({"left_joints": [0.0] * 7})
     adapter.disconnect()
 
@@ -836,7 +836,7 @@ def test_hl_gripper_reads_ready_and_opening_with_read_only_modbus() -> None:
     )
     try:
         gripper.start()
-        assert gripper.latest() == pytest.approx(0.5)
+        assert gripper.latest() == pytest.approx(40.0)
         assert factory_calls[0]["port"] == "COM7"
         assert factory_calls[0]["baudrate"] == 115200
         assert factory_calls[0]["exclusive"] is True
@@ -851,6 +851,12 @@ def test_hl_gripper_reads_ready_and_opening_with_read_only_modbus() -> None:
         jha._HL_GRIPPER_READY_REGISTER,
         jha._HL_GRIPPER_OPENING_REGISTER,
     } for frame in serial.writes)
+
+
+def test_gripper_action_value_uses_mm_range_and_clips() -> None:
+    assert jha._gripper_action_value(25.0, "left_gripper") == pytest.approx(25.0)
+    assert jha._gripper_action_value(-5.0, "left_gripper") == pytest.approx(0.0)
+    assert jha._gripper_action_value(120.0, "left_gripper") == pytest.approx(80.0)
 
 
 def test_hl_gripper_writes_opening_with_verified_modbus_response() -> None:
@@ -868,13 +874,15 @@ def test_hl_gripper_writes_opening_with_verified_modbus_response() -> None:
     )
     try:
         gripper.start()
-        gripper.write_opening(0.25)
+        gripper.write_opening(20.0)
+        gripper.write_opening(-5.0)
+        gripper.write_opening(120.0)
     finally:
         gripper.stop()
     serial = serials[0]
     writes = [frame for frame in serial.writes if frame[1] == 0x10]
-    assert len(writes) == 1
-    assert serial.written_openings_mm == pytest.approx([0.25 * jha._HL_GRIPPER_TRAVEL_MM])
+    assert len(writes) == 3
+    assert serial.written_openings_mm == pytest.approx([20.0, 0.0, 80.0])
 
 
 def test_hl_gripper_startup_fails_when_not_ready() -> None:
@@ -925,7 +933,7 @@ def test_real_adapter_starts_enabled_grippers_and_publishes_states(
             self.spec = spec
             self.started = False
             self.stopped = False
-            self.value: float | None = 0.42
+            self.value: float | None = 42.0
             _FakeGripper.instances.append(self)
 
         def start(self) -> None:
@@ -953,7 +961,7 @@ def test_real_adapter_starts_enabled_grippers_and_publishes_states(
     observation = adapter.get_observation()
     states = observation["end_effector_states"]
     assert states["names"] == ["left_gripper"]
-    assert states["position"] == pytest.approx([0.42])
+    assert states["position"] == pytest.approx([42.0])
     gripper = _FakeGripper.instances[0]
     assert gripper.spec == jha._GripperSpec("left", "COM7")
     assert gripper.started
@@ -1242,7 +1250,7 @@ def test_mock_config_translates_observation_to_r2c(_hardware_types_known) -> Non
         "left_gripper",
         "right_gripper",
     ]
-    assert list(observation.end_effector_states.position) == pytest.approx([0.42, 0.58])
+    assert list(observation.end_effector_states.position) == pytest.approx([42.0, 58.0])
 
     joint_position = [float(i) / 100.0 for i in range(20)]
     left_pose = [0.1, 0.2, 0.3, 0.0, 0.0, 0.0, 1.0]
@@ -1259,7 +1267,7 @@ def test_mock_config_translates_observation_to_r2c(_hardware_types_known) -> Non
             },
             "end_effector_states": {
                 "names": ["left_gripper", "right_gripper"],
-                "position": [0.25, 0.75],
+                "position": [25.0, 75.0],
             },
             "extensions": {},
         }
@@ -1273,6 +1281,6 @@ def test_mock_config_translates_observation_to_r2c(_hardware_types_known) -> Non
         "head_joints": pytest.approx(joint_position[18:20]),
         "left_eef": pytest.approx(left_pose),
         "right_eef": pytest.approx(right_pose),
-        "left_gripper": pytest.approx(0.25),
-        "right_gripper": pytest.approx(0.75),
+        "left_gripper": pytest.approx(25.0),
+        "right_gripper": pytest.approx(75.0),
     }
