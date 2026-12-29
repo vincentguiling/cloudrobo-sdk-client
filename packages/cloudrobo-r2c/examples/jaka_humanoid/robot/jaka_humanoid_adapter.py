@@ -265,6 +265,37 @@ def _parse_dual_joint_result(result: Any) -> Tuple[List[float], List[float]]:
     return left, right
 
 
+def _c_arm_joints_for_controller(
+    python_left: Sequence[float],
+    python_right: Sequence[float],
+    c_left: Sequence[float],
+    c_right: Sequence[float],
+) -> Optional[Tuple[List[float], List[float]]]:
+    """Resolve C-API joint feedback to the arm's real joint count.
+
+    The C ``DualJointValue`` always carries seven doubles per arm, even on the
+    6-DoF Kargo controller where the last slot is unused padding (zero).  The
+    Python binding and ``kine_forward`` expect six values on that controller,
+    so trim the padding when the binding reports six joints and the extra slot
+    is zero.  A non-zero seventh joint (or a binding that already reports seven)
+    keeps the full K1-compatible 7-DoF payload.
+    """
+    if len(c_left) != len(c_right):
+        return None
+    arm_count = len(c_left)
+    if arm_count not in ARM_JOINT_COUNTS:
+        return None
+    if (
+        arm_count == N_ARM_JOINTS
+        and len(python_left) == min(ARM_JOINT_COUNTS)
+        and len(python_right) == min(ARM_JOINT_COUNTS)
+        and abs(c_left[-1]) <= 1e-9
+        and abs(c_right[-1]) <= 1e-9
+    ):
+        arm_count = min(ARM_JOINT_COUNTS)
+    return list(c_left[:arm_count]), list(c_right[:arm_count])
+
+
 def _extract_pos_fdb(status: Any) -> Optional[float]:
     if isinstance(status, Mapping):
         for key in ("pos_fdb", "position", "pos"):
@@ -1959,8 +1990,9 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
             except Exception as exc:
                 self._warn_dual_joint_once(exc)
             else:
-                if len(c_left) == N_ARM_JOINTS and len(c_right) == N_ARM_JOINTS:
-                    return c_left, c_right
+                selected = _c_arm_joints_for_controller(left, right, c_left, c_right)
+                if selected is not None:
+                    return selected
                 self._warn_dual_joint_once(
                     RuntimeError(f"C API returned {len(c_left)}+{len(c_right)} joints")
                 )

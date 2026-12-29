@@ -64,6 +64,7 @@ class _FakeRC:
         self.ip = ip
         self.calls: List[str] = []
         self.control_calls: List[tuple] = []
+        self.fk_joint_lengths: List[int] = []
         self.closed = False
         self.handle = -1
         _FakeRC.instances.append(self)
@@ -90,6 +91,7 @@ class _FakeRC:
 
     def kine_forward(self, robot_id: int, joints: List[float]) -> tuple:
         self.calls.append("kine_forward")
+        self.fk_joint_lengths.append(len(joints))
         if _FakeRC.fk_error is not None:
             raise _FakeRC.fk_error
         x = 100.0 * (robot_id + 1)
@@ -366,6 +368,47 @@ def test_six_joint_arms_publish_sixteen_joints(_fake_sdk) -> None:
         + [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6]
         + [0.3, math.pi, -math.pi / 2.0, 0.0]
     )
+
+
+def test_c_api_trims_padded_seventh_joint_for_six_joint_arms(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The C API always returns 7 slots; Kargo's unused 7th slot is zero padding."""
+    _FakeRC.joint_positions = (
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6],
+    )
+
+    class _PaddedDualJointReader:
+        def __init__(self, sdk_root: str) -> None:
+            pass
+
+        def read(self, handle: int) -> tuple:
+            return (
+                [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.0],
+                [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6, 0.0],
+            )
+
+    monkeypatch.setattr(jha, "_JakaDualJointReader", _PaddedDualJointReader)
+    adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2", "sdk_root": "SDKROOT"})
+    adapter.connect()
+    observation = adapter.get_observation()
+
+    joint_states = observation["joint_states"]
+    assert joint_states["names"] == (
+        [f"left_arm_j{i}" for i in range(1, 7)]
+        + [f"right_arm_j{i}" for i in range(1, 7)]
+        + list(jha.BODY_JOINT_NAMES)
+    )
+    assert len(joint_states["names"]) == 16
+    assert joint_states["position"] == pytest.approx(
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+        + [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6]
+        + [0.3, math.pi, -math.pi / 2.0, 0.0]
+    )
+    assert "end_effector_poses" in observation
+    rc = _FakeRC.instances[-1]
+    assert rc.fk_joint_lengths == [6, 6]
 
 
 def test_mismatched_arm_joint_counts_raise(_fake_sdk) -> None:
