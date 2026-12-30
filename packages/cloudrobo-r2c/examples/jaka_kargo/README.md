@@ -67,17 +67,24 @@ source ~/wanli_ws/jaka_vla_infra_a5090/src/hardware/jaka_robot/k10_R/install/set
 
    示例以 15 Hz 发送关节目标，每组动作在容差内到位后进入下一组，三组完成后停止。
 
-### r2c 启动脚本
+### 启动脚本（Driver / bridge / r2c）
 
-上面的第 2、3 步也可以直接用 `scripts/start_r2c.sh`（在机器人主机的仓库根目录执行）：
+上面的第 1、2、3 步也可以直接用本目录 `scripts/` 下的启动脚本（在机器人主机的仓库根目录执行，各自占一个终端，前台运行、Ctrl-C 退出）。脚本自动加载 ROS 2 与 k10_R 工作区（`K10_DIR` 可覆盖），默认 `rmw_fastrtps_cpp`、`ROS_DOMAIN_ID=12`、现场 LAN 的 `fastdds_remote_lan.xml`（已设置的 `RMW_IMPLEMENTATION`/`ROS_DOMAIN_ID` 优先）：
 
 ```sh
+# Driver（rlt 模式：500 Hz policy servo tick、0.1 s 外推、10 帧缓冲；启动即登录、上电、使能机器人）
+bash packages/cloudrobo-r2c/examples/jaka_kargo/scripts/start_driver.sh
+bash packages/cloudrobo-r2c/examples/jaka_kargo/scripts/start_driver.sh \
+    --robot-ip 192.168.3.204 --edg-ip 192.168.3.6 --edg-port 10011   # 现场默认值，可用 JAKA_ROBOT_IP / JAKA_EDG_LOCAL_IP / JAKA_EDG_PORT 代替
+# hil_bridge（policy_only、夹爪关闭）
+bash packages/cloudrobo-r2c/examples/jaka_kargo/scripts/start_bridge.sh
+# r2c 客户端（仓库 .venv；连接参数与配置同第 2、3 步）
 bash packages/cloudrobo-r2c/examples/jaka_kargo/scripts/start_r2c.sh          # dry_run，与仓库配置一致
 bash packages/cloudrobo-r2c/examples/jaka_kargo/scripts/start_r2c.sh --live   # 下发动作：两层 dry_run 改为 false
 bash packages/cloudrobo-r2c/examples/jaka_kargo/scripts/start_r2c.sh --help   # 其余参数透传给 cloudroboclient
 ```
 
-脚本会加载 ROS 2 与 k10_R 工作区（`K10_DIR` 可覆盖），默认 `rmw_fastrtps_cpp`、`ROS_DOMAIN_ID=12`、现场 LAN 的 `fastdds_remote_lan.xml`（已设置的 `RMW_IMPLEMENTATION`/`ROS_DOMAIN_ID` 优先），用仓库内 `.venv` 启动 `cloudrobo_r2c.cloudroboclient`，前台运行、Ctrl-C 退出。`--live` 使用配置同目录的临时副本把两层 `dry_run` 改为 `false`，不改动 `robot_config.yaml`，退出时自动删除临时文件。首次使用前需先完成上面的安装步骤。
+Driver 脚本使用 `launch/jaka_kargo_rlt_driver.launch.py`，确认现场无人处于运动范围内、急停可用后再运行；检测到 `jaka_rlt_driver_node` 已在运行时拒绝重复启动。bridge 脚本只允许一个实例，已存在 `hil_bridge` 时拒绝启动；其余参数追加在默认 `--ros-args -p policy_only:=true -p enable_gripper:=false` 之后。Driver 与 bridge 需先于 r2c 启动在同一 ROS 2 域内。r2c 脚本用仓库内 `.venv` 启动 `cloudrobo_r2c.cloudroboclient`；`--live` 使用配置同目录的临时副本把两层 `dry_run` 改为 `false`，不改动 `robot_config.yaml`，退出时自动删除临时文件。首次使用前需先完成上面的安装步骤。
 
 ## 平滑插值
 
