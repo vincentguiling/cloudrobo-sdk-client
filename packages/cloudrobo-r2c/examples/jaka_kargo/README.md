@@ -67,6 +67,18 @@ source ~/wanli_ws/jaka_vla_infra_a5090/src/hardware/jaka_robot/k10_R/install/set
 
    示例以 15 Hz 发送关节目标，每组动作在容差内到位后进入下一组，三组完成后停止。
 
+### r2c 启动脚本
+
+上面的第 2、3 步也可以直接用 `scripts/start_r2c.sh`（在机器人主机的仓库根目录执行）：
+
+```sh
+bash packages/cloudrobo-r2c/examples/jaka_kargo/scripts/start_r2c.sh          # dry_run，与仓库配置一致
+bash packages/cloudrobo-r2c/examples/jaka_kargo/scripts/start_r2c.sh --live   # 下发动作：两层 dry_run 改为 false
+bash packages/cloudrobo-r2c/examples/jaka_kargo/scripts/start_r2c.sh --help   # 其余参数透传给 cloudroboclient
+```
+
+脚本会加载 ROS 2 与 k10_R 工作区（`K10_DIR` 可覆盖），默认 `rmw_fastrtps_cpp`、`ROS_DOMAIN_ID=12`、现场 LAN 的 `fastdds_remote_lan.xml`（已设置的 `RMW_IMPLEMENTATION`/`ROS_DOMAIN_ID` 优先），用仓库内 `.venv` 启动 `cloudrobo_r2c.cloudroboclient`，前台运行、Ctrl-C 退出。`--live` 使用配置同目录的临时副本把两层 `dry_run` 改为 `false`，不改动 `robot_config.yaml`，退出时自动删除临时文件。首次使用前需先完成上面的安装步骤。
+
 ## 平滑插值
 
 插值在 robohub Driver 里完成，适配器不重采样：Driver 的 Policy 关节缓冲以 `interpolation_frequency` 的伺服周期下发（launch 默认 500 Hz，即 2 ms），按关键帧时间戳在相邻两帧之间线性插值；时间越过最新一帧后，按最后两帧的斜率线性外推，最长 `interpolation_max_extrapolation_time` 秒。bridge 只接受与当前时钟相差不超过 20 ms 的时间戳，所以适配器每个云端动作步只发一帧（15 Hz，时间戳取当前时钟），帧间的连续运动全部由 Driver 补出。
