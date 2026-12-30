@@ -122,6 +122,11 @@ MAX_EEF_ANGULAR_SPEED_RAD_S = 0.5
 MAX_EXT_LINEAR_SPEED_M_S = 0.1
 MAX_EXT_ANGULAR_SPEED_RAD_S = 0.5
 CONTROL_READY_TIMEOUT_S = 5.0
+# Servo enable/disable can transiently fail while the controller is leaving
+# the previous EDG state.  Never drop an arm from the shutdown retry list until
+# the SDK confirms it is disabled.
+SERVO_DISABLE_ATTEMPTS = 3
+SERVO_DISABLE_RETRY_DELAY_S = 0.05
 # Keep one EDG servo step per 125 Hz control tick.  Real-robot testing showed
 # that step_num=8 at 125 Hz makes the controller replay/queue targets and the
 # arm oscillates back and forth.  step_num=1 is the only stable setting on this
@@ -1739,6 +1744,10 @@ class _JakaControlThread(threading.Thread):
         if not self._ready_event.wait(timeout):
             raise RuntimeError(f"jaka_humanoid control did not initialize within {timeout:.1f}s")
         if self._error is not None:
+            # The control thread may have failed before its servo-disable call
+            # succeeded.  Retry shutdown here as well; it is idempotent and
+            # keeps any arm whose disable call failed in the retry set.
+            self._shutdown()
             raise RuntimeError(f"jaka_humanoid control failed: {self._error}") from self._error
 
     def submit(self, targets: _ControlTargets) -> None:
@@ -1820,6 +1829,72 @@ class _JakaControlThread(threading.Thread):
         finally:
             self._shutdown()
 
+    def _read_joint_feedback_strict(self) -> Tuple[List[float], List[float]]:
+        """Read fresh arm joints; fall back to the seed only when no reader exists."""
+        if self._feedback_fn is not None:
+            result = self._feedback_fn()
+            if not isinstance(result, tuple) or len(result) != 2:
+                raise RuntimeError("joint feedback must return (left, right)")
+            left = [float(v) for v in result[0]]
+            right = [float(v) for v in result[1]]
+            if len(left) != self._arm_counts[0] or len(right) != self._arm_counts[1]:
+                raise RuntimeError(
+                    "jaka_humanoid joint feedback returned unexpected arm lengths: "
+                    f"left={len(left)} right={len(right)} expected={self._arm_counts}"
+                )
+            return left, right
+        if self._seed is not None:
+            return list(self._seed.left_joints), list(self._seed.right_joints)
+        raise RuntimeError("jaka_humanoid has no joint feedback for startup hold")
+
+    def _write_joint_servo(self, robot_id: int, joints: Sequence[float]) -> None:
+        values = [float(v) for v in joints]
+        if len(values) == 6:
+            _call_sdk(
+                self._robot,
+                "edg_servo_j",
+                values,
+                CONTROL_MOVE_MODE_ABS,
+                CONTROL_JOINT_STEP_NUM,
+                robot_id,
+            )
+            return
+        if len(values) != N_ARM_JOINTS:
+            raise RuntimeError(f"jaka_humanoid unexpected arm joint count: {len(values)}")
+        if self._c_writer is None:
+            raise RuntimeError(
+                "jaka_humanoid 7-joint EDG servo requires the jakaAPI "
+                "shared library (check hardware.config.sdk_root)"
+            )
+        handle = getattr(self._robot, "handle", None)
+        if not isinstance(handle, int) or handle < 0:
+            raise RuntimeError(f"jaka_humanoid SDK robot has no usable control handle: {handle!r}")
+        self._c_writer.servo_joint(
+            handle,
+            robot_id,
+            values,
+            CONTROL_MOVE_MODE_ABS,
+            CONTROL_JOINT_STEP_NUM,
+        )
+
+    def _hold_arm_joints(self, robot_id: int, joints: Sequence[float]) -> None:
+        """Send an immediate joint hold at *joints* and keep it active."""
+        values = [float(v) for v in joints]
+        if len(values) not in ARM_JOINT_COUNTS:
+            raise RuntimeError(f"jaka_humanoid unexpected arm joint count: {len(values)}")
+        if robot_id == 0:
+            self._cmd_left_joints = list(values)
+            self._goal_left_joints = list(values)
+            self._vel_left_joints = [0.0] * len(values)
+        else:
+            self._cmd_right_joints = list(values)
+            self._goal_right_joints = list(values)
+            self._vel_right_joints = [0.0] * len(values)
+        self._arm_modes[robot_id] = "joint"
+        self._active_arms.add(robot_id)
+        self._write_joint_servo(robot_id, values)
+        _call_sdk(self._robot, "edg_send")
+
     def _initialize(self) -> None:
         _call_sdk(self._robot, "power_on")
         _call_sdk(self._robot, "enable_robot")
@@ -1831,6 +1906,9 @@ class _JakaControlThread(threading.Thread):
             _call_sdk(self._robot, "edg_init", True, "0.0.0.0", 10010)
         # The SDK example disables the servo filter before enabling servo mode.
         _call_sdk(self._robot, "servo_move_use_none_filter")
+        # Read before enabling anything: if feedback is unavailable, fail with
+        # the robot still unpowered in servo mode.
+        initial_left, initial_right = self._read_joint_feedback_strict()
         # Some controllers reject servo_move_enable(True) with
         # ERR_FUCTION_CALL_ERROR (2) until the old servo mode is explicitly
         # cleared.  Clear both arms first, then enter servo mode.
@@ -1844,44 +1922,120 @@ class _JakaControlThread(threading.Thread):
                     exc_info=True,
                 )
         for robot_id in (0, 1):
-            _call_sdk(self._robot, "servo_move_enable", True, True, robot_id)
             self._servo_arms.add(robot_id)
-        if self._body_control_enabled:
-            _call_sdk(self._robot, "servo_move_ext", True)
-            self._servo_ext = True
-        if self._feedback_at == 0.0 and self._seed is not None:
-            self._feedback_left_joints = list(self._seed.left_joints)
-            self._feedback_right_joints = list(self._seed.right_joints)
+            try:
+                _call_sdk(self._robot, "servo_move_enable", True, True, robot_id)
+            except BaseException:
+                # The enable call may have partially taken effect; try to put
+                # this arm back into a safe disabled state before propagating.
+                if self._disable_servo_arm(robot_id):
+                    self._servo_arms.discard(robot_id)
+                raise
+            try:
+                post_left, post_right = self._read_joint_feedback_strict()
+            except Exception as exc:
+                logger.error(
+                    "jaka_humanoid could not refresh joint feedback after enabling arm %d; "
+                    "sending hold at pre-enable feedback before stopping",
+                    robot_id,
+                    exc_info=True,
+                )
+                fallback = initial_left if robot_id == 0 else initial_right
+                self._hold_arm_joints(robot_id, fallback)
+                raise RuntimeError(
+                    f"jaka_humanoid joint feedback unavailable after enabling arm {robot_id}"
+                ) from exc
+            self._feedback_left_joints = list(post_left)
+            self._feedback_right_joints = list(post_right)
             self._feedback_at = time.monotonic()
+            hold_joints = post_left if robot_id == 0 else post_right
+            self._hold_arm_joints(robot_id, hold_joints)
+            logger.info(
+                "jaka_humanoid arm %d enabled and held at joints=%s",
+                robot_id,
+                _format_floats(hold_joints),
+            )
+        if self._body_control_enabled:
+            self._servo_ext = True
+            try:
+                _call_sdk(self._robot, "servo_move_ext", True)
+            except BaseException:
+                if self._disable_servo_ext():
+                    self._servo_ext = False
+                raise
+
+    def _abort_motion(self) -> None:
+        for attempt in range(1, SERVO_DISABLE_ATTEMPTS + 1):
+            try:
+                _call_sdk(self._robot, "motion_abort")
+                return
+            except Exception as exc:
+                logger.warning(
+                    "JAKA motion_abort failed during shutdown (attempt %d/%d): %s",
+                    attempt,
+                    SERVO_DISABLE_ATTEMPTS,
+                    exc,
+                )
+                if attempt < SERVO_DISABLE_ATTEMPTS:
+                    time.sleep(SERVO_DISABLE_RETRY_DELAY_S)
+        logger.error("JAKA motion_abort failed during shutdown after all attempts")
+
+    def _disable_servo_arm(self, robot_id: int) -> bool:
+        for attempt in range(1, SERVO_DISABLE_ATTEMPTS + 1):
+            try:
+                _call_sdk(self._robot, "servo_move_enable", False, True, robot_id)
+                return True
+            except Exception as exc:
+                logger.warning(
+                    "JAKA servo_move_enable(False) failed for arm %d (attempt %d/%d): %s",
+                    robot_id,
+                    attempt,
+                    SERVO_DISABLE_ATTEMPTS,
+                    exc,
+                )
+                if attempt < SERVO_DISABLE_ATTEMPTS:
+                    time.sleep(SERVO_DISABLE_RETRY_DELAY_S)
+        logger.error(
+            "JAKA servo_move_enable(False) failed for arm %d after all attempts; "
+            "keeping it in the shutdown retry set",
+            robot_id,
+        )
+        return False
+
+    def _disable_servo_ext(self) -> bool:
+        for attempt in range(1, SERVO_DISABLE_ATTEMPTS + 1):
+            try:
+                _call_sdk(self._robot, "servo_move_ext", False)
+                return True
+            except Exception as exc:
+                logger.warning(
+                    "JAKA servo_move_ext(False) failed (attempt %d/%d): %s",
+                    attempt,
+                    SERVO_DISABLE_ATTEMPTS,
+                    exc,
+                )
+                if attempt < SERVO_DISABLE_ATTEMPTS:
+                    time.sleep(SERVO_DISABLE_RETRY_DELAY_S)
+        logger.error("JAKA servo_move_ext(False) failed after all attempts")
+        return False
 
     def _shutdown(self) -> None:
         with self._shutdown_lock:
             if self._shutdown_done:
                 return
-            self._shutdown_done = True
             # EDG commands can keep executing after the control loop stops.
             # Abort the residual trajectory before dropping servo mode so a
             # later run cannot fight a still-moving robot.
-            try:
-                _call_sdk(self._robot, "motion_abort")
-            except Exception:
-                logger.warning("JAKA motion_abort failed during shutdown", exc_info=True)
-            if self._servo_ext:
-                try:
-                    _call_sdk(self._robot, "servo_move_ext", False)
-                except Exception:
-                    logger.warning("JAKA servo_move_ext(False) failed", exc_info=True)
+            self._abort_motion()
+            if self._servo_ext and self._disable_servo_ext():
                 self._servo_ext = False
-            for robot_id in sorted(self._servo_arms):
-                try:
-                    _call_sdk(self._robot, "servo_move_enable", False, True, robot_id)
-                except Exception:
-                    logger.warning(
-                        "JAKA servo_move_enable(False) failed for arm %d",
-                        robot_id,
-                        exc_info=True,
-                    )
-            self._servo_arms.clear()
+            for robot_id in sorted(list(self._servo_arms)):
+                if self._disable_servo_arm(robot_id):
+                    self._servo_arms.discard(robot_id)
+            # Only mark shutdown complete when every enabled arm/ext axis was
+            # confirmed disabled.  A later stop()/wait_ready() call retries.
+            if not self._servo_arms and not self._servo_ext:
+                self._shutdown_done = True
 
     def _refresh_feedback(self) -> None:
         """Read fresh arm feedback for tracking and staleness guards."""
@@ -1961,33 +2115,7 @@ class _JakaControlThread(threading.Thread):
                     self._cmd_right_joints = updated
                     self._vel_right_joints = velocity
                 self._check_joint_tracking(robot_id, updated)
-                if len(updated) == 6:
-                    _call_sdk(
-                        self._robot,
-                        "edg_servo_j",
-                        list(updated),
-                        CONTROL_MOVE_MODE_ABS,
-                        CONTROL_JOINT_STEP_NUM,
-                        robot_id,
-                    )
-                else:
-                    if self._c_writer is None:
-                        raise RuntimeError(
-                            "jaka_humanoid 7-joint EDG servo requires the jakaAPI "
-                            "shared library (check hardware.config.sdk_root)"
-                        )
-                    handle = getattr(self._robot, "handle", None)
-                    if not isinstance(handle, int) or handle < 0:
-                        raise RuntimeError(
-                            f"jaka_humanoid SDK robot has no usable control handle: {handle!r}"
-                        )
-                    self._c_writer.servo_joint(
-                        handle,
-                        robot_id,
-                        list(updated),
-                        CONTROL_MOVE_MODE_ABS,
-                        CONTROL_JOINT_STEP_NUM,
-                    )
+                self._write_joint_servo(robot_id, updated)
                 arm_sent = True
             elif mode == "eef":
                 current = self._cmd_left_eef if robot_id == 0 else self._cmd_right_eef

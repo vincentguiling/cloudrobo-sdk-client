@@ -134,7 +134,9 @@ class _FakeRC:
         self.control_calls.append(("edg_init", en, args))
         return [0]
 
-    def servo_move_enable(self, enable: bool, is_block: bool = True, robot_id: int = 0) -> List[int]:
+    def servo_move_enable(
+        self, enable: bool, is_block: bool = True, robot_id: int = 0
+    ) -> List[int]:
         self.calls.append("servo_move_enable")
         self.control_calls.append(("servo_move_enable", enable, is_block, robot_id))
         return [0]
@@ -462,7 +464,9 @@ def test_jaka_c_reader_writes_seven_joint_servo_command(
     def get_joints(handle: Any, dual_ptr: Any) -> int:
         return 0
 
-    def servo_joint(handle: Any, robot_id: int, joint_ptr: Any, move_mode: int, step_num: int) -> int:
+    def servo_joint(
+        handle: Any, robot_id: int, joint_ptr: Any, move_mode: int, step_num: int
+    ) -> int:
         obj = getattr(handle, "_obj", handle)
         calls.append(
             (
@@ -771,9 +775,7 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
             move_mode: int,
             step_num: int,
         ) -> None:
-            self.joint_calls.append(
-                (handle, robot_id, list(joints), move_mode, step_num)
-            )
+            self.joint_calls.append((handle, robot_id, list(joints), move_mode, step_num))
 
     writer = _FakeCWriter()
     seed = jha._ControlSeed(
@@ -789,7 +791,7 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
     thread.submit(jha._build_control_targets({"left_joints": [0.2] * 7}, (7, 7), 4))
     thread.step_once()
 
-    assert rc.calls[1:11] == [
+    assert rc.calls[1:13] == [
         "power_on",
         "enable_robot",
         "motion_abort",
@@ -798,19 +800,23 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
         "servo_move_enable",
         "servo_move_enable",
         "servo_move_enable",
+        "edg_send",
         "servo_move_enable",
+        "edg_send",
         "servo_move_ext",
     ]
     assert "edg_servo_j" not in rc.calls
-    assert len(writer.joint_calls) == 1
-    handle, robot_id, joints, move_mode, step_num = writer.joint_calls[0]
+    # Both arms receive an immediate hold before the first downstream target.
+    assert writer.joint_calls[0][1:3] == (0, [0.0] * 7)
+    assert writer.joint_calls[1][1:3] == (1, [0.0] * 7)
+    left_calls = [call for call in writer.joint_calls if call[1] == 0]
+    assert len(left_calls) == 2
+    handle, robot_id, joints, move_mode, step_num = left_calls[1]
     assert handle == 17
     assert robot_id == 0
     assert move_mode == jha.CONTROL_MOVE_MODE_ABS
     assert step_num == jha.CONTROL_JOINT_STEP_NUM
-    assert joints[0] == pytest.approx(
-        jha.MAX_JOINT_ACCEL_RAD_S2 * jha.CONTROL_PERIOD_S**2
-    )
+    assert joints[0] == pytest.approx(jha.MAX_JOINT_ACCEL_RAD_S2 * jha.CONTROL_PERIOD_S**2)
     assert "edg_send" in rc.calls
 
     thread.submit(
@@ -845,11 +851,11 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
 def test_control_thread_increments_from_seed_without_overshooting_target(_fake_sdk) -> None:
     rc = _FakeRC("10.0.0.2")
     rc.login()
-    calls: List[List[float]] = []
+    calls: List[tuple[int, List[float]]] = []
 
     class _FakeCWriter:
         def servo_joint(self, handle, robot_id, joints, move_mode, step_num):
-            calls.append(list(joints))
+            calls.append((robot_id, list(joints)))
 
     seed = jha._ControlSeed(
         left_joints=[0.0] * 7,
@@ -874,9 +880,11 @@ def test_control_thread_increments_from_seed_without_overshooting_target(_fake_s
         thread.step_once()
 
     step = jha.MAX_JOINT_ACCEL_RAD_S2 * jha.CONTROL_PERIOD_S**2
-    assert calls[0] == pytest.approx([step] * 7)
-    assert all(max(call) <= max(goal) for call in calls)
-    assert calls[-1] == pytest.approx(goal, abs=2e-4)
+    left_calls = [joints for robot_id, joints in calls if robot_id == 0]
+    # The first left-arm call is the startup hold, then the first step.
+    assert left_calls[1] == pytest.approx([step] * 7)
+    assert all(max(call) <= max(goal) for call in left_calls[1:])
+    assert left_calls[-1] == pytest.approx(goal, abs=2e-4)
     thread._shutdown()
 
 
@@ -897,11 +905,104 @@ def test_control_thread_uses_python_servo_for_six_joint_arms(_fake_sdk) -> None:
     thread.step_once()
 
     assert "edg_servo_j" in rc.calls
-    servo = [call for call in rc.control_calls if call[0] == "edg_servo_j"][-1]
+    servo = [call for call in rc.control_calls if call[0] == "edg_servo_j" and call[4] == 0][-1]
     assert len(servo[1]) == 6
     assert servo[3] == jha.CONTROL_JOINT_STEP_NUM
     assert servo[4] == 0
     assert "edg_send" in rc.calls
+
+
+def test_control_thread_holds_both_arms_at_fresh_feedback_after_enable(_fake_sdk) -> None:
+    rc = _FakeRC("10.0.0.2")
+    rc.login()
+    seed = jha._ControlSeed(
+        left_joints=[0.0] * 6,
+        right_joints=[0.0] * 6,
+        left_eef=[0.0] * 6,
+        right_eef=[0.0] * 6,
+        ext=[0.0] * 4,
+    )
+    left = [0.11, 0.12, 0.13, 0.14, 0.15, 0.16]
+    right = [-0.21, -0.22, -0.23, -0.24, -0.25, -0.26]
+    thread = jha._JakaControlThread(
+        rc,
+        (6, 6),
+        4,
+        {},
+        lambda: seed,
+        feedback_fn=lambda: (left, right),
+        body_control_enabled=False,
+    )
+    thread._seed = seed
+    thread._initialize()
+
+    enable_indices = {
+        robot_id: next(
+            index
+            for index, call in enumerate(rc.control_calls)
+            if call == ("servo_move_enable", True, True, robot_id)
+        )
+        for robot_id in (0, 1)
+    }
+    for robot_id, expected in ((0, left), (1, right)):
+        hold = rc.control_calls[enable_indices[robot_id] + 1]
+        assert hold[0] == "edg_servo_j"
+        assert hold[1] == expected
+        assert hold[4] == robot_id
+    assert thread._active_arms == {0, 1}
+    assert thread._arm_modes == {0: "joint", 1: "joint"}
+    assert thread._cmd_left_joints == left
+    assert thread._cmd_right_joints == right
+    assert thread._goal_left_joints == left
+    assert thread._goal_right_joints == right
+    thread._shutdown()
+
+
+def test_control_thread_retries_failed_servo_disable_and_keeps_retry_state(_fake_sdk) -> None:
+    class _FlakyDisableRC(_FakeRC):
+        def __init__(self, ip: str) -> None:
+            super().__init__(ip)
+            self.fail_arm0_disable = False
+            self.failed_disable_calls = 0
+
+        def servo_move_enable(
+            self, enable: bool, is_block: bool = True, robot_id: int = 0
+        ) -> List[int]:
+            if not enable and robot_id == 0 and self.fail_arm0_disable:
+                self.failed_disable_calls += 1
+                return [2]
+            return super().servo_move_enable(enable, is_block, robot_id)
+
+    rc = _FlakyDisableRC("10.0.0.2")
+    rc.login()
+    seed = jha._ControlSeed(
+        left_joints=[0.0] * 6,
+        right_joints=[0.0] * 6,
+        left_eef=[0.0] * 6,
+        right_eef=[0.0] * 6,
+        ext=[0.0] * 4,
+    )
+    thread = jha._JakaControlThread(
+        rc,
+        (6, 6),
+        4,
+        {},
+        lambda: seed,
+        body_control_enabled=False,
+    )
+    thread._seed = seed
+    thread._initialize()
+    rc.fail_arm0_disable = True
+
+    thread._shutdown()
+    assert rc.failed_disable_calls == jha.SERVO_DISABLE_ATTEMPTS
+    assert 0 in thread._servo_arms
+    assert thread._shutdown_done is False
+
+    rc.fail_arm0_disable = False
+    thread._shutdown()
+    assert thread._servo_arms == set()
+    assert thread._shutdown_done is True
 
 
 def test_acceleration_limited_joint_step_ramps_and_never_overshoots() -> None:
@@ -955,15 +1056,21 @@ def test_control_thread_rejects_stale_or_mismatched_feedback(_fake_sdk) -> None:
             raise OSError("feedback unavailable")
 
     feedback = _FailingFeedback()
-    thread = jha._JakaControlThread(
-        rc, (7, 7), 4, {}, lambda: seed, feedback_fn=feedback
-    )
+    thread = jha._JakaControlThread(rc, (7, 7), 4, {}, lambda: seed, feedback_fn=feedback)
     thread._seed = seed
-    thread._initialize()
-    thread._feedback_at = 0.0
-    thread.submit(jha._build_control_targets({"left_joints": [0.1] * 7}, (7, 7), 4))
-    with pytest.raises(RuntimeError, match="feedback stale/unavailable"):
-        thread.step_once()
+    with pytest.raises(OSError, match="feedback unavailable"):
+        thread._initialize()
+    # Feedback is required before any servo is enabled.
+    assert not any(call[0] == "servo_move_enable" and call[1] is True for call in rc.control_calls)
+
+    feedback_pair = ([1.0] * 7, [0.0] * 7)
+
+    def changing_feedback() -> Any:
+        return feedback_pair[0], feedback_pair[1]
+
+    class _FakeCWriter:
+        def servo_joint(self, handle, robot_id, joints, move_mode, step_num):
+            return None
 
     thread = jha._JakaControlThread(
         rc,
@@ -971,13 +1078,16 @@ def test_control_thread_rejects_stale_or_mismatched_feedback(_fake_sdk) -> None:
         4,
         {},
         lambda: seed,
-        feedback_fn=lambda: ([1.0] * 7, [0.0] * 7),
+        c_writer=_FakeCWriter(),
+        feedback_fn=changing_feedback,
     )
     thread._seed = seed
     thread._initialize()
     thread.submit(jha._build_control_targets({"left_joints": [0.1] * 7}, (7, 7), 4))
+    feedback_pair = ([1.5] * 7, [0.0] * 7)
     with pytest.raises(RuntimeError, match="tracking error"):
         thread.step_once()
+    thread._shutdown()
 
 
 def test_ip_is_required() -> None:
@@ -1091,12 +1201,8 @@ def test_modbus_crc16_matches_reference_frame() -> None:
 
 def test_gripper_settings_are_opt_in_and_require_port_when_enabled() -> None:
     assert jha._parse_gripper_settings({}) == {}
-    assert jha._parse_gripper_settings(
-        {"grippers": {"left": {"enabled": False, "port": ""}}}
-    ) == {}
-    specs = jha._parse_gripper_settings(
-        {"grippers": {"left": {"enabled": True, "port": "COM7"}}}
-    )
+    assert jha._parse_gripper_settings({"grippers": {"left": {"enabled": False, "port": ""}}}) == {}
+    specs = jha._parse_gripper_settings({"grippers": {"left": {"enabled": True, "port": "COM7"}}})
     assert specs == {"left": jha._GripperSpec(name="left", port="COM7")}
     with pytest.raises(ValueError, match="port is required"):
         jha._parse_gripper_settings({"grippers": {"left": {"enabled": True}}})
@@ -1133,10 +1239,14 @@ def test_hl_gripper_reads_ready_and_opening_with_read_only_modbus() -> None:
     assert serial.closed
     assert serial.writes
     assert {frame[1] for frame in serial.writes} == {3}
-    assert all(struct.unpack(">H", frame[2:4])[0] in {
-        jha._HL_GRIPPER_READY_REGISTER,
-        jha._HL_GRIPPER_OPENING_REGISTER,
-    } for frame in serial.writes)
+    assert all(
+        struct.unpack(">H", frame[2:4])[0]
+        in {
+            jha._HL_GRIPPER_READY_REGISTER,
+            jha._HL_GRIPPER_OPENING_REGISTER,
+        }
+        for frame in serial.writes
+    )
 
 
 def test_gripper_action_value_uses_mm_range_and_clips() -> None:
@@ -1520,9 +1630,7 @@ def test_mock_config_translates_observation_to_r2c(_hardware_types_known) -> Non
 
     config = _load_yaml(MOCK_CONFIG)
     translator = ConfigurableDeviceTranslator.from_config(config)
-    adapter = jha.JakaHumanoidMockAdapter(
-        {"grippers": config["hardware"]["config"]["grippers"]}
-    )
+    adapter = jha.JakaHumanoidMockAdapter({"grippers": config["hardware"]["config"]["grippers"]})
     adapter.connect()
 
     observation = translator.device_to_r2c(adapter.get_observation())
@@ -1621,12 +1729,18 @@ def test_control_thread_does_not_enable_ext_when_body_control_disabled(_fake_sdk
         right_eef=[0.0] * 6,
         ext=[0.0] * 6,
     )
+
+    class _FakeCWriter:
+        def servo_joint(self, handle, robot_id, joints, move_mode, step_num):
+            return None
+
     thread = jha._JakaControlThread(
         rc,
         (7, 7),
         6,
         {},
         lambda: seed,
+        c_writer=_FakeCWriter(),
         body_control_enabled=False,
     )
     thread._seed = seed
