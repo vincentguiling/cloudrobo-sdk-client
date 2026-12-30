@@ -103,8 +103,7 @@ def _maybe_start_heartbeats(*, session: Any, robot_config: Mapping[str, Any]) ->
         raise ValueError("runtime.heartbeat.jitter_ms must be >= 0")
     if mode not in ("AUTO", "CONTROLLED", "ASSISTED"):
         raise ValueError(
-            "runtime.heartbeat.mode must be 'AUTO', 'CONTROLLED' or 'ASSISTED', "
-            f"got {mode!r}"
+            f"runtime.heartbeat.mode must be 'AUTO', 'CONTROLLED' or 'ASSISTED', got {mode!r}"
         )
 
     # 可变状态：运行期经 session.set_heartbeat_mode 切换 mode
@@ -114,8 +113,7 @@ def _maybe_start_heartbeats(*, session: Any, robot_config: Mapping[str, Any]) ->
         session._heartbeat_state = hb_state
     except Exception:
         logger.warning(
-            "failed to attach _heartbeat_state on %s "
-            "(mode switching will NOT work)",
+            "failed to attach _heartbeat_state on %s (mode switching will NOT work)",
             type(session).__name__,
             exc_info=True,
         )
@@ -142,8 +140,7 @@ def _maybe_start_heartbeats(*, session: Any, robot_config: Mapping[str, Any]) ->
         jitter_ms,
         status,
         mode,
-        battery_percentage if battery_percentage is not None
-        else "not uploaded (unset)",
+        battery_percentage if battery_percentage is not None else "not uploaded (unset)",
     )
 
 
@@ -200,7 +197,7 @@ def _validate_keyboard_config(cfg: Mapping[str, Any]) -> None:
         raise ValueError(
             f"keyboard_control.keymap must be a mapping of key → command-name, "
             f"got {type(keymap).__name__!r}.\n"
-            f"  Fix: use a YAML dict, e.g. keymap: {{\"x\": \"go_home\"}}"
+            f'  Fix: use a YAML dict, e.g. keymap: {{"x": "go_home"}}'
         )
 
     # ── key/value types ─────────────────────────────────────────
@@ -210,12 +207,12 @@ def _validate_keyboard_config(cfg: Mapping[str, Any]) -> None:
                 f"keyboard_control.keymap: every key must be a non-empty string "
                 f"(the key character to press), got {key!r} "
                 f"(type: {type(key).__name__}).\n"
-                f"  Fix: use a string key like \"x\" or \"h\"."
+                f'  Fix: use a string key like "x" or "h".'
             )
         if not isinstance(value, str):
             raise ValueError(
                 f"keyboard_control.keymap[{key!r}]: value must be a string "
-                f"(the command name or \"\" to disable), "
+                f'(the command name or "" to disable), '
                 f"got {value!r} (type: {type(value).__name__})."
             )
 
@@ -239,12 +236,12 @@ def _validate_keyboard_config(cfg: Mapping[str, Any]) -> None:
         # (only possible for non-reserved keys that happen to map to reserved commands)
         if value == "" and default_cmd in _RESERVED_KEYBOARD_COMMANDS:
             raise ValueError(
-                f"keyboard_control.keymap[{key!r}] = \"\": "
+                f'keyboard_control.keymap[{key!r}] = "": '
                 f"cannot disable the reserved command {default_cmd!r}.\n"
                 f"  Reserved commands (cannot be disabled): "
                 f"{sorted(_RESERVED_KEYBOARD_COMMANDS)}.\n"
                 f"  You may remap this key to another key, e.g.: "
-                f"keymap: {{\"p\": \"{default_cmd}\"}}."
+                f'keymap: {{"p": "{default_cmd}"}}.'
             )
 
 
@@ -288,9 +285,7 @@ def _estimate_raw_size(obj: Any) -> int:
     return total
 
 
-def _merge_custom_hardware(
-    robot_config: Mapping[str, Any], hardware_class: Optional[str]
-) -> dict:
+def _merge_custom_hardware(robot_config: Mapping[str, Any], hardware_class: Optional[str]) -> dict:
     """Return a copy of *robot_config* with a custom hardware section applied.
 
     When *hardware_class* is provided, the ``hardware`` section is replaced
@@ -302,45 +297,31 @@ def _merge_custom_hardware(
     if not hardware_class:
         return mutable_robot_config
     hardware_section = mutable_robot_config.get("hardware")
-    merged_hardware = (
-        dict(hardware_section) if isinstance(hardware_section, Mapping) else {}
-    )
+    merged_hardware = dict(hardware_section) if isinstance(hardware_section, Mapping) else {}
     merged_hardware["type"] = "custom"
     merged_hardware["class_path"] = hardware_class
     mutable_robot_config["hardware"] = merged_hardware
     return mutable_robot_config
 
 
-def _parse_runtime_scalars(
-    runtime_cfg: Mapping[str, Any], default_backlog: int
-) -> dict:
+def _parse_runtime_scalars(runtime_cfg: Mapping[str, Any], default_backlog: int) -> dict:
     """Parse the simple scalar runtime options shared by all clients."""
     return {
         "target_fps": int(runtime_cfg.get("publish_hz", 30)),
-        "action_response_timeout_s": float(
-            runtime_cfg.get("action_response_timeout_s", 1.0)
-        ),
+        "action_response_timeout_s": float(runtime_cfg.get("action_response_timeout_s", 1.0)),
         "action_response_timeout_initial_s": float(
             runtime_cfg.get("action_response_timeout_initial_s", 3.0)
         ),
         "action_response_timeout_backoff": float(
             runtime_cfg.get("action_response_timeout_backoff", 2.0)
         ),
-        "max_action_backlog": int(
-            runtime_cfg.get("max_action_backlog", default_backlog)
-        ),
-        "max_enqueue_actions_per_chunk": int(
-            runtime_cfg.get("max_enqueue_actions_per_chunk", -1)
-        ),
+        "max_action_backlog": int(runtime_cfg.get("max_action_backlog", default_backlog)),
+        "max_enqueue_actions_per_chunk": int(runtime_cfg.get("max_enqueue_actions_per_chunk", -1)),
         "enable_action_chunk_alignment": bool(
             runtime_cfg.get("enable_action_chunk_alignment", False)
         ),
-        "skip_initial_observations": int(
-            runtime_cfg.get("skip_initial_observations", 1)
-        ),
-        "observation_max_publish_hz": float(
-            runtime_cfg.get("observation_max_publish_hz", 5.0)
-        ),
+        "skip_initial_observations": int(runtime_cfg.get("skip_initial_observations", 1)),
+        "observation_max_publish_hz": float(runtime_cfg.get("observation_max_publish_hz", 5.0)),
         "dry_run": bool(runtime_cfg.get("dry_run", False)),
     }
 
@@ -367,29 +348,21 @@ def _parse_async_request_options(runtime_cfg: Mapping[str, Any]) -> dict:
         }
 
     fusion_cfg_raw = async_req_cfg.get("fusion")
-    fusion_cfg: Mapping[str, Any] = (
-        fusion_cfg_raw if isinstance(fusion_cfg_raw, Mapping) else {}
-    )
+    fusion_cfg: Mapping[str, Any] = fusion_cfg_raw if isinstance(fusion_cfg_raw, Mapping) else {}
     raw_state_types = fusion_cfg.get("state_types")
     raw_order = fusion_cfg.get("state_type_order", {})
     return {
-        "publish_trigger_threshold": int(
-            async_req_cfg.get("publish_trigger_threshold", 0)
-        ),
+        "publish_trigger_threshold": int(async_req_cfg.get("publish_trigger_threshold", 0)),
         "fusion_strategy": str(fusion_cfg.get("strategy", "replace")),
         "fusion_window_size": int(fusion_cfg.get("window_size", 10)),
         "fusion_max_catchup_ratio": float(
             fusion_cfg.get("max_catchup_ratio", _DEFAULT_MAX_CATCHUP_RATIO)
         ),
         "state_types": (
-            [str(s) for s in raw_state_types]
-            if isinstance(raw_state_types, list)
-            else None
+            [str(s) for s in raw_state_types] if isinstance(raw_state_types, list) else None
         ),
         "state_type_order": (
-            {str(k): str(v) for k, v in raw_order.items()}
-            if isinstance(raw_order, Mapping)
-            else {}
+            {str(k): str(v) for k, v in raw_order.items()} if isinstance(raw_order, Mapping) else {}
         ),
     }
 
@@ -401,9 +374,7 @@ def _resolve_keyboard_options(
     keyboard_control_enabled = bool(keyboard_cfg.get("enabled", False))
     raw_keymap = keyboard_cfg.get("keymap")
     keyboard_keymap = (
-        {str(k): str(v) for k, v in raw_keymap.items()}
-        if isinstance(raw_keymap, dict)
-        else None
+        {str(k): str(v) for k, v in raw_keymap.items()} if isinstance(raw_keymap, dict) else None
     )
     if keyboard_control_enabled and keyboard_keymap:
         _validate_keymap_commands(keyboard_keymap, hardware_adapter)
@@ -526,9 +497,9 @@ class SyncRobotClient:
         # topic; cleared only after a successful observation publish.  Used to
         # push an observation immediately while the action queue is empty.
         self._pending_subscriber_push = threading.Event()
-        self._observation_subscriber_binder: Optional[
-            Callable[[Callable[[bool], None]], None]
-        ] = None
+        self._observation_subscriber_binder: Optional[Callable[[Callable[[bool], None]], None]] = (
+            None
+        )
         self._observation_subscriber_listener_bound = False
         # Last matching state reported for the observation topic.  Only the
         # True→False edge ("the cloud consumer went away") trims the action
@@ -543,9 +514,7 @@ class SyncRobotClient:
         self._self_observation_matching = False
         self._forwarder_subscriber_matching_events: List[SubscriberMatching] = []
         self._forwarder_subscriber_matching_last_seen: Optional[float] = None
-        self._forwarder_subscriber_matching_ttl_s = (
-            FORWARDER_SUBSCRIBER_MATCHING_STATE_TTL_S
-        )
+        self._forwarder_subscriber_matching_ttl_s = FORWARDER_SUBSCRIBER_MATCHING_STATE_TTL_S
         self._matching_lock = threading.Lock()
         self._effective_observation_subscriber_active = False
         self._paused = threading.Event()
@@ -585,9 +554,7 @@ class SyncRobotClient:
         self.skip_initial_observations = int(skip_initial_observations)
         self.observation_max_publish_hz = float(observation_max_publish_hz)
         self._observation_min_publish_interval = (
-            1.0 / self.observation_max_publish_hz
-            if self.observation_max_publish_hz > 0
-            else 0.0
+            1.0 / self.observation_max_publish_hz if self.observation_max_publish_hz > 0 else 0.0
         )
         self._skipped_initial_observations: int = 0
         self.latest_action_timestep = -1
@@ -597,6 +564,7 @@ class SyncRobotClient:
 
         self._actions_consumed_since_publish: int = 0
         self._latest_observation_id: int = 0
+        self._action_timing_log_count: int = 0
 
         self.mode_control: Optional[ModeControl] = None
 
@@ -650,9 +618,7 @@ class SyncRobotClient:
         # Plan B capability declaration: a robot that ships a
         # teleop_to_device mapping section accepts teleop sessions.
         teleop_cfg = robot_config.get("teleop_to_device")
-        teleop_enabled = bool(
-            isinstance(teleop_cfg, Mapping) and teleop_cfg.get("mappings")
-        )
+        teleop_enabled = bool(isinstance(teleop_cfg, Mapping) and teleop_cfg.get("mappings"))
 
         client = cls(
             session=session,
@@ -736,8 +702,7 @@ class SyncRobotClient:
             last_seen = self._forwarder_subscriber_matching_last_seen
             if (
                 last_seen is not None
-                and time.monotonic() - last_seen
-                <= self._forwarder_subscriber_matching_ttl_s
+                and time.monotonic() - last_seen <= self._forwarder_subscriber_matching_ttl_s
             ):
                 active = observation_subscriber_matching_active(
                     self._forwarder_subscriber_matching_events,
@@ -754,9 +719,7 @@ class SyncRobotClient:
 
     def _subscribe_forwarder_subscriber_matching_state(self) -> None:
         """Listen for a standalone forwarder's reports on the local session."""
-        subscribe = getattr(
-            getattr(self.session, "transport", None), "subscribe", None
-        )
+        subscribe = getattr(getattr(self.session, "transport", None), "subscribe", None)
         if subscribe is None:
             return
         topic = forwarder_subscriber_matching_state_topic(
@@ -784,8 +747,7 @@ class SyncRobotClient:
         # action_response_timeout_s, e.g. 30s after a few idle timeouts).
         self._reset_timeout_backoff(reason="Observation subscriber appeared")
         logger.debug(
-            "Observation subscriber appeared; immediate publish pending"
-            " (queue depth=%d).",
+            "Observation subscriber appeared; immediate publish pending (queue depth=%d).",
             self._action_queue.qsize(),
         )
 
@@ -834,9 +796,7 @@ class SyncRobotClient:
             if binder is not None:
                 binder(self._on_observation_subscriber_change)
             else:
-                subscribe = getattr(
-                    self.session, "watch_subscriber_matching", None
-                )
+                subscribe = getattr(self.session, "watch_subscriber_matching", None)
                 if subscribe is None:
                     return
                 subscribe(
@@ -879,14 +839,10 @@ class SyncRobotClient:
             f"  Is active:              {self._fusion_engine.is_active}",
         ]
         if self._fusion_engine.state_types:
-            lines.append(
-                f"  State types:            {self._fusion_engine.state_types}")
+            lines.append(f"  State types:            {self._fusion_engine.state_types}")
         if self._fusion_engine.state_type_order:
-            lines.append(
-                f"  State type order:       {self._fusion_engine.state_type_order}")
-        lines.append(
-            "────────────────────────────────────────────────────────────"
-        )
+            lines.append(f"  State type order:       {self._fusion_engine.state_type_order}")
+        lines.append("────────────────────────────────────────────────────────────")
         for line in lines:
             logger.info(line)
 
@@ -1045,8 +1001,7 @@ class SyncRobotClient:
             self._teleop_dropped_actions += 1
             if self._teleop_dropped_actions % 20 == 1:
                 logger.warning(
-                    "Teleop action frame dropped: no RUNNING session "
-                    "(dropped=%d)",
+                    "Teleop action frame dropped: no RUNNING session (dropped=%d)",
                     self._teleop_dropped_actions,
                 )
             return
@@ -1055,8 +1010,7 @@ class SyncRobotClient:
             # 视为不匹配，防止未会话帧误执行）。
             self._teleop_dropped_actions += 1
             logger.warning(
-                "Teleop action frame dropped: session_id %r does not match "
-                "session %r (dropped=%d)",
+                "Teleop action frame dropped: session_id %r does not match session %r (dropped=%d)",
                 session_id,
                 expected_session,
                 self._teleop_dropped_actions,
@@ -1084,9 +1038,7 @@ class SyncRobotClient:
         if self.mode_control is None:
             logger.debug("_subscribe_commands: no ModeControl; command ignored")
             return
-        topic = (
-            f"{self.session.project_id}/{self.session.device_id}/command"
-        )
+        topic = f"{self.session.project_id}/{self.session.device_id}/command"
 
         def _on_command(payload: bytes) -> None:
             try:
@@ -1113,14 +1065,11 @@ class SyncRobotClient:
         # PAUSED holds the pose, so inference/actions is not consumed in
         # either state (not executed, not buffered) and policy streaming is
         # left untouched.
-        teleop_state = (
-            self._teleop_session_state() if self.teleop_enabled else "idle"
-        )
+        teleop_state = self._teleop_session_state() if self.teleop_enabled else "idle"
         if teleop_state in ("running", "paused"):
             self._teleop_dropped_inference += 1
             logger.debug(
-                "Ignoring inference/actions chunk: teleop session %s "
-                "(ignored=%d)",
+                "Ignoring inference/actions chunk: teleop session %s (ignored=%d)",
                 teleop_state.upper(),
                 self._teleop_dropped_inference,
             )
@@ -1163,8 +1112,7 @@ class SyncRobotClient:
             steps_to_enqueue = min(steps_to_enqueue, self.max_enqueue_actions_per_chunk)
             if aligned_chunk_size > steps_to_enqueue:
                 logger.debug(
-                    "Dropping %d action steps from chunk due to "
-                    "max_enqueue_actions_per_chunk=%d",
+                    "Dropping %d action steps from chunk due to max_enqueue_actions_per_chunk=%d",
                     aligned_chunk_size - steps_to_enqueue,
                     self.max_enqueue_actions_per_chunk,
                 )
@@ -1194,9 +1142,7 @@ class SyncRobotClient:
             # must be cleared even when n-skip or fusion raises.
             try:
                 new_steps = self._apply_n_skip(new_steps, consumed_since_publish)
-                self._enqueue_under_lock(
-                    action_id, new_steps, self._enqueue_with_fusion
-                )
+                self._enqueue_under_lock(action_id, new_steps, self._enqueue_with_fusion)
             finally:
                 self._fusion_in_progress.clear()
         else:
@@ -1216,9 +1162,7 @@ class SyncRobotClient:
         """
         with self._action_state_lock:
             if self._paused.is_set():
-                logger.debug(
-                    "Dropping incoming action chunk because flow is paused."
-                )
+                logger.debug("Dropping incoming action chunk because flow is paused.")
                 self._awaiting_action.clear()
             elif self._is_stale_action(action_id):
                 # 过期 action 丢弃即可，**不重发观测**：重发会使
@@ -1256,9 +1200,7 @@ class SyncRobotClient:
             chunk_size = max(int(actions.chunk_size or 1), 1)
             steps_to_enqueue = chunk_size
             if self.max_enqueue_actions_per_chunk >= 0:
-                steps_to_enqueue = min(
-                    steps_to_enqueue, self.max_enqueue_actions_per_chunk
-                )
+                steps_to_enqueue = min(steps_to_enqueue, self.max_enqueue_actions_per_chunk)
                 if chunk_size > steps_to_enqueue:
                     logger.debug(
                         "Dropping %d action steps from preemptive chunk due to "
@@ -1321,10 +1263,7 @@ class SyncRobotClient:
             if compare_dims <= 0:
                 continue
             distance = math.sqrt(
-                sum(
-                    float(last_joint[j] - candidate[j]) ** 2
-                    for j in range(compare_dims)
-                )
+                sum(float(last_joint[j] - candidate[j]) ** 2 for j in range(compare_dims))
             )
             if distance < nearest_distance:
                 nearest_distance = distance
@@ -1377,8 +1316,7 @@ class SyncRobotClient:
         latest_id = self._latest_observation_id
         if latest_id < 0:
             logger.debug(
-                "Discarding action chunk (id=%d); "
-                "waiting for first observation after resume.",
+                "Discarding action chunk (id=%d); waiting for first observation after resume.",
                 action_id,
             )
             return True
@@ -1485,8 +1423,7 @@ class SyncRobotClient:
 
         if consumed_since_publish < len(new_steps):
             logger.info(
-                "Skipping %d already-consumed actions from new chunk "
-                "(chunk_size=%d, remaining=%d)",
+                "Skipping %d already-consumed actions from new chunk (chunk_size=%d, remaining=%d)",
                 consumed_since_publish,
                 len(new_steps),
                 len(new_steps) - consumed_since_publish,
@@ -1517,9 +1454,7 @@ class SyncRobotClient:
         anchor_position = self._last_executed_chunk_action
         has_anchor = anchor_position is not None
 
-        if self._fusion_engine.is_active and (
-            not self._action_queue.empty() or has_anchor
-        ):
+        if self._fusion_engine.is_active and (not self._action_queue.empty() or has_anchor):
             old_depth = self._action_queue.qsize()
             old_snapshot = self._drain_queue_joint_snapshot()
             fused_steps = self._fusion_engine.apply(
@@ -1540,8 +1475,7 @@ class SyncRobotClient:
                 self._push_action_step(step)
         else:
             logger.debug(
-                "Fusion skipped (active=%s, queue_empty=%s, has_anchor=%s)"
-                " — appending %d steps.",
+                "Fusion skipped (active=%s, queue_empty=%s, has_anchor=%s) — appending %d steps.",
                 self._fusion_engine.is_active,
                 self._action_queue.empty(),
                 has_anchor,
@@ -1610,9 +1544,7 @@ class SyncRobotClient:
                 break
             raw_pos = step.payload.get("joint_states", {}).get("position", [])
             if isinstance(raw_pos, list):
-                positions.append(
-                    [float(v) for v in raw_pos if isinstance(v, (int, float))]
-                )
+                positions.append([float(v) for v in raw_pos if isinstance(v, (int, float))])
             else:
                 positions.append([])
             steps.append(step)
@@ -1810,7 +1742,7 @@ class SyncRobotClient:
                 if saturate_at > 0:
                     count = min(count, saturate_at)
         backoff = self.action_response_timeout_initial_s * (
-            self.action_response_timeout_backoff ** count
+            self.action_response_timeout_backoff**count
         )
         return min(backoff, self.action_response_timeout_s)
 
@@ -1854,10 +1786,12 @@ class SyncRobotClient:
             self._consecutive_timeouts = 0
 
     def _apply_one_action_step(self) -> bool:
+        queue_depth_before = self._action_queue.qsize()
         try:
             scheduled_action = self._action_queue.get_nowait()
         except queue.Empty:
             return False
+        queue_depth_after = self._action_queue.qsize()
 
         # Re-check after popping: _toggle_pause_and_reset_flow drains
         # the queue under lock, but it cannot drain a step we already
@@ -1872,34 +1806,48 @@ class SyncRobotClient:
         # and no error surfaced). The offending step is logged and dropped;
         # the loop continues with the next step on the next tick.
         try:
+            translate_started = time.perf_counter()
             device_command = self.translator.r2c_to_device(scheduled_action.payload)
+            translate_ms = (time.perf_counter() - translate_started) * 1000.0
             if not isinstance(device_command, Mapping):
                 raise TypeError(
                     "translator.r2c_to_device must return a mapping for "
                     "hardware_adapter.send_action"
                 )
+            send_ms = 0.0
             if not self.dry_run:
+                send_started = time.perf_counter()
                 self.hardware_adapter.send_action(device_command)
+                send_ms = (time.perf_counter() - send_started) * 1000.0
         except Exception as exc:
             logger.error(
-                "Failed to apply action step (timestep=%s); dropping step and "
-                "continuing: %s",
+                "Failed to apply action step (timestep=%s); dropping step and continuing: %s",
                 scheduled_action.timestep,
                 exc,
                 exc_info=True,
             )
             return False
 
-        joint_position = scheduled_action.payload.get("joint_states", {}).get(
-            "position"
-        )
+        joint_position = scheduled_action.payload.get("joint_states", {}).get("position")
         if isinstance(joint_position, list):
             self._last_executed_chunk_action = [
-                float(value)
-                for value in joint_position
-                if isinstance(value, (int, float))
+                float(value) for value in joint_position if isinstance(value, (int, float))
             ]
         self.latest_action_timestep = scheduled_action.timestep
         with self._action_state_lock:
             self._actions_consumed_since_publish += 1
+        self._action_timing_log_count += 1
+        if self._action_timing_log_count % 15 == 1:
+            position_head = list(joint_position)[:3] if isinstance(joint_position, list) else None
+            logger.info(
+                "Action step timing: timestep=%s queue_depth_before=%d "
+                "queue_depth_after=%d translate_ms=%.2f send_ms=%.2f "
+                "position_head=%s",
+                scheduled_action.timestep,
+                queue_depth_before,
+                queue_depth_after,
+                translate_ms,
+                send_ms,
+                position_head,
+            )
         return True

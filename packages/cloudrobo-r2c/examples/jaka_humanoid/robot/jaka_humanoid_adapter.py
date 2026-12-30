@@ -122,9 +122,10 @@ MAX_EEF_ANGULAR_SPEED_RAD_S = 0.5
 MAX_EXT_LINEAR_SPEED_M_S = 0.1
 MAX_EXT_ANGULAR_SPEED_RAD_S = 0.5
 CONTROL_READY_TIMEOUT_S = 5.0
-# Use one EDG servo step per 125 Hz control tick.  Live testing showed that
-# step_num > 1 caused abnormal joint motion on this controller; step_num=1
-# is the only setting validated on the real robot.
+# Keep one EDG servo step per 125 Hz control tick.  Real-robot testing showed
+# that step_num=8 at 125 Hz makes the controller replay/queue targets and the
+# arm oscillates back and forth.  step_num=1 is the only stable setting on this
+# controller; residual jitter must be addressed without increasing step_num.
 CONTROL_JOINT_STEP_NUM = 1
 CONTROL_EEF_STEP_NUM = 1
 MAX_FEEDBACK_AGE_S = 0.25
@@ -668,9 +669,7 @@ class _JakaDualJointReader:
         if not isinstance(handle, int) or handle < 0:
             raise RuntimeError(f"invalid JAKA control handle: {handle!r}")
         if self._servo_j_fn is None:
-            raise RuntimeError(
-                "jakaAPI shared library has no edg_servo_j_with_robot symbol"
-            )
+            raise RuntimeError("jakaAPI shared library has no edg_servo_j_with_robot symbol")
         values = [float(v) for v in joints]
         if len(values) not in ARM_JOINT_COUNTS:
             raise RuntimeError(f"JAKA EDG servo expected 6 or 7 joints, got {len(values)}")
@@ -843,9 +842,7 @@ def _parse_body_control_enabled(cfg: Mapping[str, Any]) -> bool:
             return True
         if normalized in ("", "0", "false", "no", "off"):
             return False
-    raise ValueError(
-        f"hardware.config.body_control_enabled must be a boolean, got {raw!r}"
-    )
+    raise ValueError(f"hardware.config.body_control_enabled must be a boolean, got {raw!r}")
 
 
 _CAMERA_INTRINSICS_KEYS = {
@@ -1143,6 +1140,12 @@ def _finite_floats(value: Any, key: str) -> List[float]:
     return floats
 
 
+def _format_floats(values: Optional[Sequence[float]], precision: int = 6) -> str:
+    if values is None:
+        return "None"
+    return "[" + ", ".join(f"{float(value):.{precision}f}" for value in values) + "]"
+
+
 def _quat_to_rpy(quat: Sequence[float]) -> List[float]:
     """Convert x,y,z,w quaternion (any norm) to roll,pitch,yaw radians."""
     x, y, z, w = (float(v) for v in quat)
@@ -1176,9 +1179,7 @@ def _pose_action_to_rpy(value: Any, key: str) -> List[float]:
     if len(pose) == 7:
         return pose[:3] + _quat_to_rpy(pose[3:])
     if len(pose) != 6:
-        raise ValueError(
-            f"jaka_humanoid action {key!r} must have 6 (xyzrpy) or 7 (xyzquat) values"
-        )
+        raise ValueError(f"jaka_humanoid action {key!r} must have 6 (xyzrpy) or 7 (xyzquat) values")
     return pose
 
 
@@ -1267,9 +1268,10 @@ def _build_control_targets(
 
     for robot_id, arm_name in ((0, "left"), (1, "right")):
         joint_key = "left_joints" if robot_id == 0 else "right_joints"
-        if getattr(targets, f"{arm_name}_joints") is not None and getattr(
-            targets, f"{arm_name}_eef"
-        ) is not None:
+        if (
+            getattr(targets, f"{arm_name}_joints") is not None
+            and getattr(targets, f"{arm_name}_eef") is not None
+        ):
             raise ValueError(
                 f"jaka_humanoid action cannot send both {joint_key!r} and an end-effector pose "
                 f"for {arm_name} in one step"
@@ -1599,9 +1601,7 @@ class _HLGripper:
         with self._io_lock:
             if self._serial is None:
                 raise RuntimeError(f"HL gripper {self._spec.name!r} is not open")
-            payload = struct.pack(
-                ">BBHHBf", 1, 0x10, _HL_GRIPPER_TARGET_REGISTER, 2, 4, mm
-            )
+            payload = struct.pack(">BBHHBf", 1, 0x10, _HL_GRIPPER_TARGET_REGISTER, 2, 4, mm)
             frame = payload + struct.pack("<H", _modbus_crc16(payload))
             self._serial.reset_input_buffer()
             self._serial.write(frame)
@@ -1623,9 +1623,7 @@ class _HLGripper:
     def _read_opening(self) -> float:
         ready = self._read_uint16(_HL_GRIPPER_READY_REGISTER)
         if ready != _HL_GRIPPER_READY_VALUE:
-            raise RuntimeError(
-                f"HL gripper {self._spec.name!r} not ready: ready register={ready}"
-            )
+            raise RuntimeError(f"HL gripper {self._spec.name!r} not ready: ready register={ready}")
         mm = float(struct.unpack(">f", self._read_registers(_HL_GRIPPER_OPENING_REGISTER, 2))[0])
         if not math.isfinite(mm) or not 0.0 <= mm <= _HL_GRIPPER_TRAVEL_MM:
             raise RuntimeError(f"HL gripper {self._spec.name!r} invalid opening: {mm!r} mm")
@@ -1739,9 +1737,7 @@ class _JakaControlThread(threading.Thread):
 
     def wait_ready(self, timeout: float = CONTROL_READY_TIMEOUT_S) -> None:
         if not self._ready_event.wait(timeout):
-            raise RuntimeError(
-                f"jaka_humanoid control did not initialize within {timeout:.1f}s"
-            )
+            raise RuntimeError(f"jaka_humanoid control did not initialize within {timeout:.1f}s")
         if self._error is not None:
             raise RuntimeError(f"jaka_humanoid control failed: {self._error}") from self._error
 
@@ -1766,8 +1762,56 @@ class _JakaControlThread(threading.Thread):
             self._initialize()
             self._control_initialized = True
             self._ready_event.set()
+            stats_started = time.perf_counter()
+            stats_step_total_s = 0.0
+            stats_step_max_s = 0.0
+            stats_period_total_s = 0.0
+            stats_period_max_s = 0.0
+            stats_period_count = 0
+            last_loop_at = None
+            step_count = 0
             while not self._stop_event.is_set():
+                step_started = time.perf_counter()
                 self.step_once()
+                step_ended = time.perf_counter()
+                step_duration = step_ended - step_started
+                stats_step_total_s += step_duration
+                stats_step_max_s = max(stats_step_max_s, step_duration)
+                step_count += 1
+                if last_loop_at is not None:
+                    period = step_ended - last_loop_at
+                    stats_period_total_s += period
+                    stats_period_max_s = max(stats_period_max_s, period)
+                    stats_period_count += 1
+                last_loop_at = step_ended
+                if step_ended - stats_started >= 1.0:
+                    elapsed = step_ended - stats_started
+                    avg_period = (
+                        stats_period_total_s / stats_period_count if stats_period_count else 0.0
+                    )
+                    logger.info(
+                        "jaka_humanoid control timing: hz=%.1f step_count=%d "
+                        "avg_step_ms=%.2f max_step_ms=%.2f avg_period_ms=%.2f "
+                        "max_period_ms=%.2f cmd_left_head=%s fb_left_head=%s "
+                        "cmd_right_head=%s fb_right_head=%s",
+                        step_count / elapsed if elapsed > 0 else 0.0,
+                        step_count,
+                        (stats_step_total_s / step_count) * 1000.0 if step_count else 0.0,
+                        stats_step_max_s * 1000.0,
+                        avg_period * 1000.0,
+                        stats_period_max_s * 1000.0,
+                        list(self._cmd_left_joints or [])[:3],
+                        list(self._feedback_left_joints or [])[:3],
+                        list(self._cmd_right_joints or [])[:3],
+                        list(self._feedback_right_joints or [])[:3],
+                    )
+                    stats_started = step_ended
+                    stats_step_total_s = 0.0
+                    stats_step_max_s = 0.0
+                    stats_period_total_s = 0.0
+                    stats_period_max_s = 0.0
+                    stats_period_count = 0
+                    step_count = 0
                 self._stop_event.wait(self._period_s)
         except BaseException as exc:
             self._error = exc
@@ -1869,11 +1913,7 @@ class _JakaControlThread(threading.Thread):
             raise RuntimeError(
                 f"jaka_humanoid arm {robot_id} joint feedback stale (age={age:.3f}s)"
             )
-        measured = (
-            self._feedback_left_joints
-            if robot_id == 0
-            else self._feedback_right_joints
-        )
+        measured = self._feedback_left_joints if robot_id == 0 else self._feedback_right_joints
         if measured is None or len(measured) != len(command):
             raise RuntimeError(
                 f"jaka_humanoid arm {robot_id} feedback length "
@@ -1899,12 +1939,8 @@ class _JakaControlThread(threading.Thread):
         for robot_id in sorted(self._active_arms):
             mode = self._arm_modes.get(robot_id)
             if mode == "joint":
-                current = (
-                    self._cmd_left_joints if robot_id == 0 else self._cmd_right_joints
-                )
-                goal = (
-                    self._goal_left_joints if robot_id == 0 else self._goal_right_joints
-                )
+                current = self._cmd_left_joints if robot_id == 0 else self._cmd_right_joints
+                goal = self._goal_left_joints if robot_id == 0 else self._goal_right_joints
                 assert current is not None and goal is not None
                 previous_velocity = (
                     self._vel_left_joints if robot_id == 0 else self._vel_right_joints
@@ -2117,15 +2153,13 @@ class _JakaControlThread(threading.Thread):
                 self._goal_ext[:N_BODY_AXES] = list(targets.body_joints)
             if targets.head_joints is not None:
                 start = N_BODY_AXES
-                self._goal_ext[start:start + N_HEAD_AXES] = list(targets.head_joints)
+                self._goal_ext[start : start + N_HEAD_AXES] = list(targets.head_joints)
             self._ext_active = True
         for name, value in targets.grippers.items():
             if name not in self._grippers:
                 if name not in self._gripper_warned:
                     self._gripper_warned.add(name)
-                    logger.warning(
-                        "jaka_humanoid gripper %r is not enabled; ignoring target", name
-                    )
+                    logger.warning("jaka_humanoid gripper %r is not enabled; ignoring target", name)
                 continue
             self._gripper_targets[name] = value
 
@@ -2142,9 +2176,7 @@ class _JakaControlThread(threading.Thread):
             try:
                 gripper.write_opening(value)
             except Exception as exc:
-                logger.warning(
-                    "jaka_humanoid gripper %r write failed: %s", name, exc
-                )
+                logger.warning("jaka_humanoid gripper %r write failed: %s", name, exc)
 
 
 class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
@@ -2166,6 +2198,8 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
         self._cameras: Dict[str, _OpenCVCamera] = {}
         self._gripper_specs = _parse_gripper_settings(self._cfg)
         self._body_control_enabled = _parse_body_control_enabled(self._cfg)
+        self._dry_run = bool(self._cfg.get("dry_run", False))
+        self._dry_run_action_seq = 0
         self._grippers: Dict[str, _HLGripper] = {}
         self._robot: Any = None
         self._connected = False
@@ -2210,9 +2244,10 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
         self._robot = robot
         self._connected = True
         logger.info(
-            "jaka_humanoid connected to %s (observation ready; control starts on first "
-            "downstream action; cameras=%s grippers=%s)",
+            "jaka_humanoid connected to %s (observation ready; dry_run=%s; control starts "
+            "on first downstream action; cameras=%s grippers=%s)",
             self._ip,
+            self._dry_run,
             sorted(self._cameras),
             sorted(self._grippers),
         )
@@ -2450,10 +2485,100 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
             self._control_thread.start()
         return self._control_thread
 
+    def _log_dry_run_action(
+        self,
+        action_index: int,
+        command: Mapping[str, Any],
+        targets: _ControlTargets,
+        seed: _ControlSeed,
+        started_at: float,
+    ) -> None:
+        """Log enough target/feedback detail to diagnose downstream errors."""
+
+        elapsed_ms = (time.perf_counter() - started_at) * 1000.0
+        logger.info(
+            "jaka_humanoid adapter dry-run action #%d keys=%s elapsed_ms=%.3f",
+            action_index,
+            sorted(str(key) for key in command),
+            elapsed_ms,
+        )
+        for arm_name, current in (("left", seed.left_joints), ("right", seed.right_joints)):
+            target = getattr(targets, f"{arm_name}_joints")
+            if target is None:
+                continue
+            names = _arm_joint_names(len(current))
+            deltas = [float(goal) - float(actual) for goal, actual in zip(target, current)]
+            if deltas:
+                max_index = max(range(len(deltas)), key=lambda index: abs(deltas[index]))
+                max_detail = f"{names[max_index]}={deltas[max_index]:+.6f}"
+            else:
+                max_detail = "n/a"
+            logger.info(
+                "jaka_humanoid adapter dry-run   %s_joints target=%s current=%s delta=%s "
+                "max_abs=%.6f at %s",
+                arm_name,
+                _format_floats(target),
+                _format_floats(current),
+                _format_floats(deltas),
+                max((abs(value) for value in deltas), default=0.0),
+                max_detail,
+            )
+        for arm_name, current_eef in (("left", seed.left_eef), ("right", seed.right_eef)):
+            target_eef = getattr(targets, f"{arm_name}_eef")
+            if target_eef is None:
+                continue
+            if current_eef is None:
+                position_delta = None
+                rotation_delta = None
+            else:
+                position_delta = math.sqrt(
+                    sum(
+                        (float(target_eef[index]) - float(current_eef[index])) ** 2
+                        for index in range(3)
+                    )
+                )
+                rotation_delta = [
+                    float(target_eef[index]) - float(current_eef[index]) for index in range(3, 6)
+                ]
+            logger.info(
+                "jaka_humanoid adapter dry-run   %s_eef target=%s current=%s "
+                "position_delta_m=%s rpy_delta_rad=%s",
+                arm_name,
+                _format_floats(target_eef),
+                _format_floats(current_eef),
+                "None" if position_delta is None else f"{position_delta:.6f}",
+                _format_floats(rotation_delta),
+            )
+        logger.info(
+            "jaka_humanoid adapter dry-run   ext_current=%s body_target=%s head_target=%s "
+            "grippers=%s",
+            _format_floats(seed.ext),
+            _format_floats(targets.body_joints),
+            _format_floats(targets.head_joints),
+            {name: f"{float(value):.3f}" for name, value in sorted(targets.grippers.items())},
+        )
+
     def send_action(self, command: Mapping[str, Any]) -> None:
         if not self._connected or self._robot is None:
             raise RuntimeError("jaka_humanoid adapter is not connected")
         if not command:
+            return
+        if self._dry_run:
+            started_at = time.perf_counter()
+            seed = self._control_seed()
+            targets = _build_control_targets(
+                command,
+                (len(seed.left_joints), len(seed.right_joints)),
+                len(seed.ext),
+            )
+            self._dry_run_action_seq += 1
+            self._log_dry_run_action(
+                self._dry_run_action_seq,
+                command,
+                targets,
+                seed,
+                started_at,
+            )
             return
         thread = self._control_thread
         if thread is None:
@@ -2478,9 +2603,7 @@ class JakaHumanoidHardwareAdapter(IRobotHardwareAdapter):
         for name, value in targets.items():
             gripper = self._grippers.get(name)
             if gripper is None:
-                logger.warning(
-                    "jaka_humanoid gripper %r is not enabled; ignoring target", name
-                )
+                logger.warning("jaka_humanoid gripper %r is not enabled; ignoring target", name)
                 continue
             gripper.write_opening(value)
 
@@ -2529,8 +2652,7 @@ class JakaHumanoidMockAdapter(IRobotHardwareAdapter):
             observation["end_effector_states"] = {
                 "names": [f"{name}_gripper" for name in self._gripper_specs],
                 "position": [
-                    float(self._gripper_positions.get(name, 0.5))
-                    for name in self._gripper_specs
+                    float(self._gripper_positions.get(name, 0.5)) for name in self._gripper_specs
                 ],
             }
         if self._camera_specs:
@@ -2547,15 +2669,13 @@ class JakaHumanoidMockAdapter(IRobotHardwareAdapter):
         if targets.left_joints is not None:
             self._joint_positions[:N_ARM_JOINTS] = targets.left_joints
         if targets.right_joints is not None:
-            self._joint_positions[
-                N_ARM_JOINTS:2 * N_ARM_JOINTS
-            ] = targets.right_joints
+            self._joint_positions[N_ARM_JOINTS : 2 * N_ARM_JOINTS] = targets.right_joints
         if targets.body_joints is not None:
             start = 2 * N_ARM_JOINTS
-            self._joint_positions[start:start + N_BODY_AXES] = targets.body_joints
+            self._joint_positions[start : start + N_BODY_AXES] = targets.body_joints
         if targets.head_joints is not None:
             start = 2 * N_ARM_JOINTS + N_BODY_AXES
-            self._joint_positions[start:start + N_HEAD_AXES] = targets.head_joints
+            self._joint_positions[start : start + N_HEAD_AXES] = targets.head_joints
         for robot_id, pose in ((0, targets.left_eef), (1, targets.right_eef)):
             if pose is None:
                 continue

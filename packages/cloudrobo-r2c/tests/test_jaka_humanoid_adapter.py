@@ -689,6 +689,41 @@ def test_gripper_only_action_does_not_start_arm_control(
     assert adapter._control_thread is None
 
 
+def test_adapter_dry_run_observes_without_starting_control_or_writing_grippers(
+    _fake_sdk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FailingThread:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise AssertionError("arm control must not start in adapter dry-run")
+
+    monkeypatch.setattr(jha, "_JakaControlThread", _FailingThread)
+    adapter = jha.JakaHumanoidHardwareAdapter({"ip": "10.0.0.2", "dry_run": True})
+    adapter.connect()
+
+    class _FailingGripper:
+        def write_opening(self, opening: float) -> None:
+            raise AssertionError("gripper must not move in adapter dry-run")
+
+        def latest(self) -> float:
+            return 0.5
+
+        def stop(self) -> None:
+            return None
+
+    adapter._grippers["left"] = _FailingGripper()
+    adapter.send_action(
+        {
+            "left_joints": [0.1] * 7,
+            "left_gripper": 25.0,
+        }
+    )
+    observation = adapter.get_observation()
+    assert adapter._control_thread is None
+    assert "joint_states" in observation
+    assert adapter._grippers["left"] is not None
+    adapter.disconnect()
+
+
 def test_build_control_targets_rejects_bad_lengths_and_mixed_modes() -> None:
     with pytest.raises(ValueError, match="joint count mismatch"):
         jha._build_control_targets({"left_joints": [0.0] * 6}, (7, 7), 4)
