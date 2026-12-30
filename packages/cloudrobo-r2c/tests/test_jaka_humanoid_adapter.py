@@ -792,13 +792,13 @@ def test_control_thread_streams_rate_limited_edg_commands(_fake_sdk) -> None:
     thread.step_once()
 
     assert rc.calls[1:13] == [
+        "servo_move_enable",
+        "servo_move_enable",
+        "servo_move_use_none_filter",
         "power_on",
         "enable_robot",
         "motion_abort",
         "edg_init",
-        "servo_move_use_none_filter",
-        "servo_move_enable",
-        "servo_move_enable",
         "servo_move_enable",
         "edg_send",
         "servo_move_enable",

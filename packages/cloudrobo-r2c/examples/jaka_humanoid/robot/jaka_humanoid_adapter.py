@@ -1896,6 +1896,21 @@ class _JakaControlThread(threading.Thread):
         _call_sdk(self._robot, "edg_send")
 
     def _initialize(self) -> None:
+        # Match the SDK dual-arm example: exit any old servo mode *before*
+        # powering on and enabling the robot.  Calling servo_move_enable(False)
+        # after enable_robot() can leave the arms disabled ("下使能") while the
+        # subsequent servo_move_enable(True) still returns success.
+        for robot_id in (0, 1):
+            try:
+                _call_sdk(self._robot, "servo_move_enable", False, True, robot_id)
+            except RuntimeError:
+                logger.warning(
+                    "JAKA servo_move_enable(False) failed for arm %d before power-on",
+                    robot_id,
+                    exc_info=True,
+                )
+        # The SDK example disables the servo filter before enabling servo mode.
+        _call_sdk(self._robot, "servo_move_use_none_filter")
         _call_sdk(self._robot, "power_on")
         _call_sdk(self._robot, "enable_robot")
         # Abort any residual motion before entering EDG servo mode.
@@ -1904,23 +1919,9 @@ class _JakaControlThread(threading.Thread):
             _call_sdk(self._robot, "edg_init", True)
         except TypeError:
             _call_sdk(self._robot, "edg_init", True, "0.0.0.0", 10010)
-        # The SDK example disables the servo filter before enabling servo mode.
-        _call_sdk(self._robot, "servo_move_use_none_filter")
         # Read before enabling anything: if feedback is unavailable, fail with
         # the robot still unpowered in servo mode.
         initial_left, initial_right = self._read_joint_feedback_strict()
-        # Some controllers reject servo_move_enable(True) with
-        # ERR_FUCTION_CALL_ERROR (2) until the old servo mode is explicitly
-        # cleared.  Clear both arms first, then enter servo mode.
-        for robot_id in (0, 1):
-            try:
-                _call_sdk(self._robot, "servo_move_enable", False, True, robot_id)
-            except RuntimeError:
-                logger.warning(
-                    "JAKA servo_move_enable(False) failed for arm %d before enable",
-                    robot_id,
-                    exc_info=True,
-                )
         for robot_id in (0, 1):
             self._servo_arms.add(robot_id)
             try:
