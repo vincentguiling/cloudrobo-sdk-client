@@ -147,10 +147,11 @@ pytest tests/test_jaka_humanoid_adapter.py tests/test_jaka_humanoid_cameras.py -
   验证 `step_num=8` 会令控制器回放/排队目标、机械臂往返跳动，因此不能靠增大
   `step_num` 追踪 8ms 下发周期；停止或异常时调用 `motion_abort` 清空未完成
   轨迹。身体外部轴/末端位姿/夹爪仍按各自最大速率插值。
-- 示例 `cloud_adapter.py` 采用观测事件触发而非定频定时器：每次收到新观测后发送
-  一个 30 步的关节 chunk（`publish_hz=15` 时约 2s 消费完），且等待上一目标被
-  观测确认到位后才等待下一帧新观测继续发送，避免观测频率高于 chunk 消费速度时
-  灌满机器人侧队列。
+- 示例 `cloud_adapter.py`：R2C 在动作队列消费完后才发布新观测；收到观测并确认
+  上一目标到位时，立即在同一观测事件上发送下一个 30 步关节 chunk（`publish_hz=15`
+  时约 2s 消费完），不再额外等待下一帧新观测。R2C 等待动作期间不会主动重发
+  观测（要等 3s 响应超时才重发），若再等一帧，每个 chunk 边界都会停顿约 3s，
+  表现为机械臂一卡一卡。
 - `r2c_to_device.mappings` 支持以下动作键（全部可选，按到达动作生成）：
   `left_joints` / `right_joints`（7 关节）、`left_joints_6` / `right_joints_6`
   （6 关节）、`body_joints`（4 轴）、`head_joints`（2 轴）、`left_eef` /

@@ -12,13 +12,16 @@ body control disabled unless ``hardware.config.body_control_enabled`` is true.
 
 The R2C client keeps ``runtime.publish_hz: 15`` and consumes one queued action
 step per loop tick.  A chunk of 30 action steps therefore takes 2 seconds
-(30 steps / 15 Hz) to consume.  Publication is event-driven, not on a fixed
-timer: a new observation triggers one chunk, and the next chunk waits for the
-previous target to be observed within ``--tolerance`` rad and then for a fresh
-observation event.  This backpressure prevents observations that arrive faster
-than chunk consumption from filling the robot-side queue.  Within each chunk
-the 14 arm joints are linearly interpolated from the latest observed pose to
-the next recorded pose; the last point is exactly that recorded pose.
+(30 steps / 15 Hz) to consume.  R2C publishes a fresh observation once its
+action queue drains.  As soon as feedback in an observation shows the previous
+target was reached within ``--tolerance`` rad, this adapter publishes the next
+chunk immediately on that same observation event.  Do not wait for another
+observation here: R2C stops publishing observations while it is awaiting the
+next action (until its response timeout), so waiting for one more event would
+hold the arm at every chunk boundary and produce visible start/stop motion.
+Within each chunk the 14 arm joints are linearly interpolated from the latest
+observed pose to the next recorded pose; the last point is exactly that
+recorded pose.
 
 Usage (on the robot host, from the repository root)::
 
@@ -164,9 +167,7 @@ def _joint_vector(observation: Any) -> List[float]:
     names = [str(name) for name in observation.joint_states.names]
     positions = [float(value) for value in observation.joint_states.position]
     if len(names) != len(positions):
-        raise ValueError(
-            f"joint name/value length mismatch: {len(names)} vs {len(positions)}"
-        )
+        raise ValueError(f"joint name/value length mismatch: {len(names)} vs {len(positions)}")
     by_name = dict(zip(names, positions))
     missing = [name for name in JOINT_NAMES if name not in by_name]
     if missing:
@@ -196,8 +197,7 @@ def _interpolate_joint_chunk(
     for index in range(1, chunk_size + 1):
         fraction = index / chunk_size
         point = [
-            value + (goal_value - value) * fraction
-            for value, goal_value in zip(initial, goal)
+            value + (goal_value - value) * fraction for value, goal_value in zip(initial, goal)
         ]
         steps.append(point)
     steps[-1] = list(goal)
@@ -304,23 +304,16 @@ def run(args: argparse.Namespace) -> int:
     completed_cycles = 0
     failure: Optional[str] = None
     exit_code = 0
-    required_obs_count = 1
-    event_wait_started = time.monotonic()
+    first_observation_deadline = time.monotonic() + args.reach_timeout
 
     try:
         while True:
             with state_lock:
                 observed = list(latest_joints) if latest_joints is not None else None
                 obs_count = observation_count
-            if observed is None or obs_count < required_obs_count:
-                if time.monotonic() - event_wait_started > args.reach_timeout:
-                    if required_obs_count <= 1:
-                        failure = "timeout waiting for the first joint observation"
-                    else:
-                        failure = (
-                            "timeout waiting for a new observation event after "
-                            f"obs#{required_obs_count - 1}"
-                        )
+            if observed is None:
+                if time.monotonic() > first_observation_deadline:
+                    failure = "timeout waiting for the first joint observation"
                     exit_code = 1
                     break
                 time.sleep(0.01)
@@ -368,8 +361,7 @@ def run(args: argparse.Namespace) -> int:
                     observed_error = _max_abs_diff(observed, target)
                     if observed_error <= args.tolerance:
                         logger.info(
-                            "[%s] reached target=%s max_error=%.4f rad after %.3fs; "
-                            "next=%s",
+                            "[%s] reached target=%s max_error=%.4f rad after %.3fs; next=%s",
                             ADAPTER_NAME,
                             target_label,
                             observed_error,
@@ -389,18 +381,14 @@ def run(args: argparse.Namespace) -> int:
             if failure:
                 break
 
-            # The next chunk is triggered only by a fresh observation after the
-            # previous target was observed.  This is event-driven and keeps at
-            # most one 30-step chunk in flight even if observations arrive
-            # faster than the R2C loop can consume it.
-            required_obs_count = obs_count + 1
-            event_wait_started = time.monotonic()
-
+            # The observation that confirms this target was reached already
+            # means R2C's action queue drained.  Publish the next chunk right
+            # away: R2C does not publish again while it is awaiting actions,
+            # so waiting for an extra observation would stall at every chunk
+            # boundary for R2C's full action response timeout.
             if target_index == len(poses) - 1:
                 completed_cycles += 1
-                logger.info(
-                    "[%s] completed pose cycle %d", ADAPTER_NAME, completed_cycles
-                )
+                logger.info("[%s] completed pose cycle %d", ADAPTER_NAME, completed_cycles)
                 if args.max_cycles and completed_cycles >= args.max_cycles:
                     logger.info(
                         "[%s] reached --max-cycles=%d; stopping at %s",

@@ -1711,6 +1711,77 @@ def test_cloud_adapter_builds_joint_action_chunk_metadata():
     assert list(action.joint_states.position[-1]) == pytest.approx([29.0] * 18)
 
 
+def test_cloud_adapter_publishes_next_chunk_on_reached_observation(monkeypatch, tmp_path):
+    """The observation confirming a target is reached must not be followed
+    by a wait for a second observation: R2C stops publishing while awaiting
+    the next action, which otherwise stalls at every chunk boundary."""
+    import json
+    from types import SimpleNamespace
+
+    import cloudrobo_r2c
+
+    names = list(jca.JOINT_NAMES)
+    poses = ([0.0] * 14, [0.3] * 14)
+    pose_files = []
+    for index, positions in enumerate(poses):
+        path = tmp_path / f"pose{index}.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "joint_states": {
+                        "names": names,
+                        "position": positions,
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        pose_files.append(str(path))
+
+    class _FakeClient:
+        def __init__(self):
+            self.actions = []
+            self.closed = False
+            self._callback = None
+
+        def subscribe_observations(self, callback, target_device_id, decode_images):
+            self._callback = callback
+            self._callback(
+                SimpleNamespace(joint_states=SimpleNamespace(names=names, position=list(poses[0])))
+            )
+
+        def publish_actions(self, action):
+            self.actions.append(action)
+            pose = list(action.joint_states.position[-1])
+            assert self._callback is not None
+            self._callback(
+                SimpleNamespace(joint_states=SimpleNamespace(names=names, position=pose))
+            )
+
+        def close(self):
+            self.closed = True
+
+    fake = _FakeClient()
+    monkeypatch.setattr(cloudrobo_r2c.R2CClient, "connect", lambda config: fake)
+    args = SimpleNamespace(
+        project_id="r2c",
+        device_id="local",
+        client_id="test",
+        endpoint=None,
+        pose_files=pose_files,
+        r2c_publish_hz=15.0,
+        chunk_size=2,
+        max_joint_speed=100.0,
+        tolerance=0.01,
+        reach_timeout=0.2,
+        max_cycles=1,
+    )
+
+    assert jca.run(args) == 0
+    assert len(fake.actions) == 2
+    assert fake.closed
+
+
 def test_body_control_defaults_to_disabled_and_can_be_enabled():
     assert jha._parse_body_control_enabled({}) is False
     assert jha._parse_body_control_enabled({"body_control_enabled": True}) is True
