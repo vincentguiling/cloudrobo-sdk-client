@@ -4,8 +4,14 @@ Same parameters as ``ros2 launch robohub hil_robot.launch.py mode:=rlt``, plus t
 policy-buffer interpolation parameters.  The R2C adapter publishes one keyframe per
 cloud step (15 Hz) stamped "now"; the Driver keeps interpolating towards the newest
 keyframe and, for the time after it, extrapolates linearly from the last two keyframes
-for at most ``interpolation_max_extrapolation_time`` seconds, so its 125 Hz servo tick
+for at most ``interpolation_max_extrapolation_time`` seconds, so its servo tick
 sees a continuous ramp instead of a 15 Hz staircase.
+
+The policy tick defaults to 500 Hz (2 ms) instead of the Driver default of 125 Hz
+(8 ms).  Each tick sends one ``edg_servo_j(..., step_num=1)`` sample, i.e. one 1 ms
+servo step on the k10_R ECAT controller; at 8 ms per sample the measured joint
+feedback showed a periodic ~112 ms speed ripple at constant commanded speed, which
+disappears at 2 ms.
 
 Usage (after sourcing ROS 2 and the k10_R workspace)::
 
@@ -82,9 +88,10 @@ def generate_launch_description():
         'joint_move_timeout_sec': '120.0',
         'policy_compliance_calibration_path': os.path.join(
             get_package_share_directory('robohub'), 'config', 'test_servo_p_line.gravity.json'),
-        # Policy keyframe buffer: 125 Hz servo tick, keep the last 10 keyframes, and keep
-        # extrapolating for 100 ms after the newest one (>= 1.5 cloud steps at 15 Hz).
-        'interpolation_frequency': '125.0',
+        # Policy keyframe buffer: 500 Hz servo tick (2 ms; 125 Hz/8 ms ripples on this
+        # controller), keep the last 10 keyframes, and keep extrapolating for 100 ms
+        # after the newest one (>= 1.5 cloud steps at 15 Hz).
+        'interpolation_frequency': '500.0',
         'interpolation_buffer_size': '10',
         'interpolation_max_extrapolation_time': '0.1',
         'ros_domain_id': os.environ.get('ROS_DOMAIN_ID', '17'),

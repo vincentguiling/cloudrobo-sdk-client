@@ -48,6 +48,7 @@ source ~/wanli_ws/jaka_vla_infra_a5090/src/hardware/jaka_robot/k10_R/install/set
    ros2 run hil_bridge hil_bridge --ros-args -p policy_only:=true -p enable_gripper:=false
    ros2 topic echo /jaka/control_owner --once      # 期望 data: policy
    ros2 param get /jaka_robot_driver interpolation_max_extrapolation_time   # 期望 0.1
+   ros2 param get /jaka_robot_driver interpolation_frequency                # 期望 500.0
    ```
 
 2. 空运行验证观测链路。两层 `dry_run` 都为 `true` 时适配器只记录将要下发的动作，不向 bridge 发布：
@@ -68,9 +69,11 @@ source ~/wanli_ws/jaka_vla_infra_a5090/src/hardware/jaka_robot/k10_R/install/set
 
 ## 平滑插值
 
-插值在 robohub Driver 里完成，适配器不重采样：Driver 的 Policy 关节缓冲以 125 Hz 伺服周期下发，按关键帧时间戳在相邻两帧之间线性插值；时间越过最新一帧后，按最后两帧的斜率线性外推，最长 `interpolation_max_extrapolation_time` 秒。bridge 只接受与当前时钟相差不超过 20 ms 的时间戳，所以适配器每个云端动作步只发一帧（15 Hz，时间戳取当前时钟），帧间的连续运动全部由 Driver 补出。
+插值在 robohub Driver 里完成，适配器不重采样：Driver 的 Policy 关节缓冲以 `interpolation_frequency` 的伺服周期下发（launch 默认 500 Hz，即 2 ms），按关键帧时间戳在相邻两帧之间线性插值；时间越过最新一帧后，按最后两帧的斜率线性外推，最长 `interpolation_max_extrapolation_time` 秒。bridge 只接受与当前时钟相差不超过 20 ms 的时间戳，所以适配器每个云端动作步只发一帧（15 Hz，时间戳取当前时钟），帧间的连续运动全部由 Driver 补出。
 
-Driver 默认 `interpolation_max_extrapolation_time=0.0`（不外推）：此时最新一帧一到就过时，125 Hz 周期重复同一目标，15 Hz 的步进退化成"到达即保持"的台阶。`launch/jaka_kargo_rlt_driver.launch.py` 把它默认设为 `0.1 s`（约 1.5 个云端步长，可覆盖步进抖动），并透传 `interpolation_frequency`、`interpolation_buffer_size`。
+Driver 默认 `interpolation_max_extrapolation_time=0.0`（不外推）：此时最新一帧一到就过时，伺服周期重复同一目标，15 Hz 的步进退化成"到达即保持"的台阶。`launch/jaka_kargo_rlt_driver.launch.py` 把它默认设为 `0.1 s`（约 1.5 个云端步长，可覆盖步进抖动），并透传 `interpolation_frequency`、`interpolation_buffer_size`。
+
+伺服周期默认改为 500 Hz（Driver 默认 125 Hz，即 8 ms）：每个周期 Driver 调一次 `edg_servo_j(..., step_num=1)`，对 k10_R 的 1 ms 伺服周期只覆盖 1 ms。真机以恒定关节速度回放时，125 Hz 下关节反馈出现约 112 ms 周期的速度纹波（每 8 ms 位移在 0.0002–0.0019 rad 间起伏），500 Hz 下反馈速度曲线平坦，现场确认运动平滑。
 
 适配器侧两项保护让外推始终可控：
 

@@ -23,11 +23,12 @@ if its header stamp is strictly newer than the previous command, not in the futu
 taken from the ROS clock right before publishing and kept strictly monotonic.
 
 Smoothing is done by the robohub Driver (``jaka_rlt_driver_node``), not here: its policy
-joint buffer runs at ``interpolation_frequency`` (125 Hz) and, for timestamps beyond the
-newest keyframe, extrapolates linearly from the last two keyframes for at most
-``interpolation_max_extrapolation_time`` seconds.  The bridge only accepts stamps within
-20 ms of the clock, so the adapter publishes one keyframe per cloud step (15 Hz) stamped
-"now" and lets the Driver's 125 Hz servo tick continue the motion between keyframes.
+joint buffer runs at ``interpolation_frequency`` (500 Hz, see the launch file) and, for
+timestamps beyond the newest keyframe, extrapolates linearly from the last two keyframes
+for at most ``interpolation_max_extrapolation_time`` seconds.  The bridge only accepts
+stamps within 20 ms of the clock, so the adapter publishes one keyframe per cloud step
+(15 Hz) stamped "now" and lets the Driver's servo tick continue the motion between
+keyframes.
 That requires the Driver to be started with ``interpolation_max_extrapolation_time``
 larger than one cloud step (see ``launch/jaka_kargo_rlt_driver.launch.py``, default
 0.1 s); with the Driver default of 0.0 the buffer holds the newest target between steps.
@@ -97,7 +98,7 @@ DEFAULT_CONNECT_TIMEOUT_S = 5.0
 DEFAULT_CAMERA_FIRST_FRAME_TIMEOUT_S = 3.0
 WARN_THROTTLE_S = 5.0
 
-# One keyframe per cloud step; the robohub Driver's 125 Hz policy buffer interpolates
+# One keyframe per cloud step; the robohub Driver's policy buffer interpolates
 # and extrapolates between them (see the module docstring).
 DEFAULT_ACTION_RATE_HZ = 15.0
 # Publish a hold frame (last target repeated) after this much idle time so the Driver's
@@ -110,8 +111,9 @@ MAX_HOLD_AFTER_S = 1.0
 # bounds the slope the Driver can extrapolate from two closely spaced keyframes.
 MIN_FRAME_INTERVAL_FACTOR = 0.5
 PUBLISH_CHECK_PERIOD_S = 0.005
-# Driver's policy buffer tick (``interpolation_frequency`` parameter of jaka_rlt_driver_node).
-DEFAULT_DRIVER_INTERPOLATION_HZ = 125.0
+# Driver's policy buffer tick (``interpolation_frequency`` parameter of jaka_rlt_driver_node),
+# as started by launch/jaka_kargo_rlt_driver.launch.py.  Logged only.
+DEFAULT_DRIVER_INTERPOLATION_HZ = 500.0
 
 
 def _parse_float_in_range(value: Any, label: str, default: float, minimum: float, maximum: float) -> float:
@@ -884,7 +886,7 @@ class JakaKargoHardwareAdapter(IRobotHardwareAdapter, ICameraFrameSource):
         with self._lock:
             self._send_count += 1
             count = self._send_count
-            # One keyframe per cloud step: the robohub Driver's 125 Hz policy buffer
+            # One keyframe per cloud step: the robohub Driver's policy buffer
             # interpolates/extrapolates from the last two keyframes.  An action that
             # arrives too soon after the previous keyframe is coalesced by ``_flush``.
             self._pending_targets = targets

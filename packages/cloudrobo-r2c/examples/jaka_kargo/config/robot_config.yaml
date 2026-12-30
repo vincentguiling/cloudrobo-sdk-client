@@ -47,10 +47,11 @@ hardware:
     connect_timeout_s: 5.0          # 等待双臂关节反馈的超时
     enable_gripper: false           # k10_R HIL 工作区未集成夹爪执行节点；保持 false
     camera_enabled: false           # 设为 true 后按 cameras 采集、去畸变并上传图像与 intrinsics
-    # 平滑由 robohub Driver 完成：适配器每个云端步只发一帧（时间戳=当前），Driver 的 125 Hz Policy 缓冲
-    # 在相邻两帧间线性插值、越过最新帧后按最后两帧斜率线性外推（interpolation_max_extrapolation_time，
-    # 须大于一个步长；用本目录 launch/jaka_kargo_rlt_driver.launch.py 启动 Driver，默认 0.1 s）。
-    # Driver 默认不外推（0.0）时，15 Hz 帧会退化成"到达即保持"的台阶。
+    # 平滑由 robohub Driver 完成：适配器每个云端步只发一帧（时间戳=当前），Driver 的 Policy 缓冲
+    # （launch 默认 500 Hz 伺服周期）在相邻两帧间线性插值、越过最新帧后按最后两帧斜率线性外推
+    # （interpolation_max_extrapolation_time，须大于一个步长；用本目录 launch/jaka_kargo_rlt_driver.launch.py
+    # 启动 Driver，默认 0.1 s）。Driver 默认不外推（0.0）时，15 Hz 帧会退化成"到达即保持"的台阶；
+    # 默认 125 Hz 周期时关节反馈有约 112 ms 周期的速度纹波，故 launch 默认改为 500 Hz。
     action_rate_hz: 15.0            # 云端动作步频（与 runtime.publish_hz 一致）
     hold_after_s: 0.075             # 超过该时长无新动作则补发一帧保持目标，让 Driver 外推斜率归零（须大于一个步长）
     # 工位 2 相机标定（2026-12-28 现场提供）。width/height 是去畸变输出尺寸；
