@@ -1,0 +1,72 @@
+# JAKA Kargo (k10_R) — 无硬件 / 无 ROS 的 mock 配置（软件联调用）
+#
+# 使用 JakaKargoMockAdapter：不导入 rclpy、不访问 JAKA SDK、不打开相机；把下发的关节目标
+# 原样回显为观测。用于在没有真机的机器上验证 r2c 客户端、translator 映射与回放脚本。
+#
+#   python -m cloudrobo_r2c.cloudroboclient --robot-config examples/jaka_kargo/config/robot_mock_config.yaml \
+#       --mode remote ...   # 仍需有效的项目/设备凭据与云端会话；仅硬件层被替换
+
+schema_version: "v2.1"
+
+runtime:
+  publish_hz: 15.0
+  max_duration_s: 0.0
+  dry_run: false
+  action_response_timeout_s: 3.0
+  action_response_timeout_initial_s: 3.0
+  action_response_timeout_backoff: 3.0
+  max_enqueue_actions_per_chunk: 60
+  enable_action_chunk_alignment: false
+  skip_initial_observations: 1
+  heartbeat: { enabled: true, interval_ms: 600, jitter_ms: 50, status: ONLINE, mode: AUTO }
+  keyboard_control:
+    enabled: false
+
+hardware:
+  type: "custom"
+  class_path: "jaka_kargo_robot.jaka_kargo_adapter.JakaKargoMockAdapter"
+  custom_config:
+    dry_run: false
+    camera_enabled: false
+
+translator:
+  type: "configurable"
+
+device_to_r2c:
+  task: "jaka_kargo observation"
+  mappings:
+    - target_key: "joint_states.names"
+      source_path: "joint_states.names"
+    - target_key: "joint_states.position"
+      source_path: "joint_states.position"
+    - target_key: "end_effector_poses.names"
+      source_path: "end_effector_poses.names"
+      required: false
+    - target_key: "end_effector_poses.pose"
+      source_path: "end_effector_poses.pose"
+      required: false
+    - target_key: "images.color.front"
+      source_path: "head"
+      transforms: ndarray_to_jpeg
+      required: false
+    - target_key: "images.color.left_wrist"
+      source_path: "left"
+      transforms: ndarray_to_jpeg
+      required: false
+    - target_key: "images.color.right_wrist"
+      source_path: "right"
+      transforms: ndarray_to_jpeg
+      required: false
+
+r2c_to_device:
+  mappings:
+    - target: "left_joints"
+      source: "joint_states.position"
+      source_name_ref: ["left_arm_j1", "left_arm_j2", "left_arm_j3", "left_arm_j4",
+                        "left_arm_j5", "left_arm_j6", "left_arm_j7"]
+      required: false
+    - target: "right_joints"
+      source: "joint_states.position"
+      source_name_ref: ["right_arm_j1", "right_arm_j2", "right_arm_j3", "right_arm_j4",
+                        "right_arm_j5", "right_arm_j6", "right_arm_j7"]
+      required: false
