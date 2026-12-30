@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jaka-kargo-robot"
+version = "0.1.0"
+description = "JAKA Kargo (k10_R) R2C hardware adapter package - out-of-tree example adapter on top of the a5090 hardware bridge"
+requires-python = ">=3.10"
+# hw-cloudrobo-r2c is already installed (editable) in the robot venv; numpy and cv2 come
+# with the robot host environment. No extra pip dependencies are declared on purpose.
+dependencies = []
+
+# examples/jaka_kargo/robot is the package root for jaka_kargo_robot, registered as a
+# third-party adapter through entry points (same pattern as examples/songyi/robot):
+#   uv pip install -e examples/jaka_kargo/robot
+[tool.setuptools]
+package-dir = { "jaka_kargo_robot" = "." }
+packages = ["jaka_kargo_robot"]
+
+[project.entry-points."r2c_sdk.adapters"]
+jaka_kargo = "jaka_kargo_robot.jaka_kargo_adapter:create_jaka_kargo_adapter"
+jaka_kargo_mock = "jaka_kargo_robot.jaka_kargo_adapter:create_jaka_kargo_mock_adapter"
